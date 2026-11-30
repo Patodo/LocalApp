@@ -55,6 +55,7 @@
     "clean": "rimraf dist tsconfig.tsbuildinfo"
   },
   "dependencies": {
+    "ws": "^8.21.0",
     "@aws-sdk/client-s3": "^3.1053.0",
     "@deepseek-ai/cordis": "4.0.5-alpha.1",
     "@deepseek-ai/dsh-agent": "0.2.1-alpha.2",
@@ -164,7 +165,6 @@
     "rimraf": "^5.0.0",
     "tsx": "^4.7.0",
     "typescript": "^5.4.0",
-    "vitest": "^4.1.7",
-    "ws": "^8.21.0"
+    "vitest": "^4.1.7"
   }
 }
