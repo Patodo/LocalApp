@@ -1,0 +1,253 @@
+import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
+import { Readable } from "node:stream";
+import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
+import WebSocket from "ws";
+import { resolveAuthSession } from "../lib/auth-sessions.js";
+import { findUserById, listAllUsersBasic } from "../lib/meta-sqlite.js";
+
+type RemoteApp = {
+  id: string;
+  title: string;
+  upstream: URL;
+  entry: string;
+  users: Set<string>;
+  key: Buffer;
+  directoryKeyHash?: Buffer;
+};
+
+const lifetimeSeconds = 60;
+const requestHeaders = ["accept", "accept-language", "content-type", "content-length", "range", "if-range", "last-event-id"];
+const responseHeaders = ["content-type", "content-length", "content-encoding", "content-disposition", "content-range", "accept-ranges"];
+const methods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"] as const;
+const assetPath = /^(?:[\w.-]+\/)*[\w.-]+\.(?:m?js)$/;
+
+function readRegistry(file: string): Map<string, RemoteApp> {
+  const entries = JSON.parse(readFileSync(file, "utf8")) as Array<{
+    id: string; title: string; upstream: string; entry: string; userIds: string[]; signingKeyFile: string; directoryKeyFile?: string;
+  }>;
+  if (!Array.isArray(entries)) throw new Error("Remote application registry must be an array");
+  const registry = new Map<string, RemoteApp>();
+  for (const entry of entries) {
+    const upstream = new URL(entry.upstream);
+    if (!/^[a-z][a-z0-9-]{0,63}$/.test(entry.id) || registry.has(entry.id)
+      || typeof entry.title !== "string" || !entry.title.trim()
+      || !assetPath.test(entry.entry) || entry.entry.split("/").some(part => part === ".." || part === ".")
+      || !["http:", "https:"].includes(upstream.protocol) || upstream.username || upstream.password || upstream.search || upstream.hash
+      || !Array.isArray(entry.userIds) || !entry.userIds.every(id => typeof id === "string" && id.length > 0)) {
+      throw new Error("Invalid LocalApp remote application registration");
+    }
+    upstream.pathname = upstream.pathname.replace(/\/?$/, "/");
+    const key = Buffer.from(readFileSync(entry.signingKeyFile, "utf8").trim(), "base64url");
+    if (key.length < 32) throw new Error("Remote application signing key must contain at least 32 random bytes");
+    let directoryKeyHash: Buffer | undefined;
+    if (entry.directoryKeyFile) {
+      const directoryKey = readFileSync(entry.directoryKeyFile, "utf8").trim();
+      const bytes = Buffer.from(directoryKey, "base64url");
+      if (!/^[\w-]+$/.test(directoryKey) || bytes.length < 32 || bytes.equals(key)) {
+        throw new Error("Remote application directory key must be separate from the signing key");
+      }
+      directoryKeyHash = createHash("sha256").update(directoryKey).digest();
+    }
+    registry.set(entry.id, { id: entry.id, title: entry.title, upstream, entry: entry.entry, users: new Set(entry.userIds), key, directoryKeyHash });
+  }
+  return registry;
+}
+
+function browserUser(request: FastifyRequest, app: RemoteApp) {
+  const token = request.cookies.token;
+  const session = token && resolveAuthSession(token);
+  if (!session || !app.users.has(session.userId)) return null;
+  return findUserById(session.userId) ?? null;
+}
+
+function assertion(app: RemoteApp, user: NonNullable<ReturnType<typeof browserUser>>, method: string, target: URL) {
+  const now = Math.floor(Date.now() / 1000);
+  const payload = Buffer.from(JSON.stringify({
+    iss: "localapp", aud: app.id, sub: user.id, username: user.name,
+    displayName: user.displayName ?? user.name, method, path: target.pathname + target.search, iat: now, exp: now + lifetimeSeconds, jti: randomUUID(),
+  })).toString("base64url");
+  return payload + "." + createHmac("sha256", app.key).update(payload).digest("base64url");
+}
+
+function targetUrl(request: FastifyRequest, app: RemoteApp) {
+  const prefix = `/remote/${app.id}/proxy/`;
+  if (!request.url.startsWith(prefix)) return null;
+  const relative = request.url.slice(prefix.length);
+  const [pathname] = relative.split("?", 1);
+  try {
+    const decoded = decodeURIComponent(pathname);
+    if (decoded.startsWith("/") || /[\\%\u0000-\u0020]/.test(decoded)
+      || /%2f/i.test(pathname) || decoded.split("/").some(part => part === "." || part === "..")) return null;
+    const target = new URL(relative, app.upstream);
+    return target.origin === app.upstream.origin && target.pathname.startsWith(app.upstream.pathname) ? target : null;
+  } catch {
+    return null;
+  }
+}
+
+const escapeHtml = (value: string) => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+
+function shell(app: RemoteApp) {
+  const base = `/remote/${app.id}/proxy/`;
+  const options = JSON.stringify({ baseUrl: base, directoryUrl: `/remote/${app.id}/users` });
+  return `<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${escapeHtml(app.title)} · LocalApp</title><link rel="icon" href="/home/localapp-icon.svg">
+<style>body{margin:0;font:14px system-ui,sans-serif}header{display:flex;align-items:center;gap:16px;height:48px;padding:0 16px;border-bottom:1px solid #d4d4d4}#remote-app{height:calc(100dvh - 49px);overflow:auto}</style>
+<header><a href="/">LocalApp</a><strong>${escapeHtml(app.title)}</strong></header><main id="remote-app"><p role="status">正在加载应用…</p></main>
+<script type="module">
+const root = document.getElementById("remote-app");
+const options = ${options};
+options.baseUrl = new URL(options.baseUrl, location.origin).href;
+options.apiBaseUrl = options.baseUrl;
+const ws = new URL(options.baseUrl);
+ws.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+options.wsBaseUrl = ws.href;
+let dispose, disposed = false;
+async function mount() {
+  try {
+    const entry = await import(${JSON.stringify(base + app.entry)});
+    root.replaceChildren();
+    dispose = await entry.mount(root, options);
+    if (disposed && typeof dispose === "function") dispose();
+  } catch {
+    root.textContent = "远程应用加载失败，请刷新后重试。";
+  }
+}
+window.addEventListener("pagehide", event => { if (!event.persisted) { disposed = true; if (typeof dispose === "function") dispose(); } });
+void mount();
+</script></html>`;
+}
+
+export async function registerRemoteApps(server: FastifyInstance, file: string) {
+  const registry = readRegistry(file);
+  await server.register(async app => {
+    app.removeAllContentTypeParsers();
+    app.addContentTypeParser("*", (_req, stream, done) => done(null, stream));
+    const sockets = new Set<WebSocket>();
+    app.addHook("preClose", async () => { for (const socket of sockets) socket.terminate(); });
+
+    function find(request: FastifyRequest) {
+      return registry.get((request.params as { appId: string }).appId);
+    }
+    function sameOrigin(request: FastifyRequest) {
+      if (request.headers["sec-fetch-site"] && request.headers["sec-fetch-site"] !== "same-origin") return false;
+      const origin = request.headers.origin;
+      if (typeof origin !== "string") return false;
+      try { const parsed = new URL(origin); return /^(https?):$/.test(parsed.protocol) && parsed.host === request.headers.host; } catch { return false; }
+    }
+    app.get("/remote/:appId", async (req, reply) => {
+      const remote = find(req);
+      if (!remote) return reply.code(404).send();
+      if (!browserUser(req, remote)) return reply.code(403).type("text/html").send('<p>请登录 LocalApp 并确认你有此应用的访问权限。</p><a href="/">返回 LocalApp</a>');
+      return reply.header("cache-control", "no-store").type("text/html").send(shell(remote));
+    });
+    app.get("/remote/:appId/users", async (req, reply) => {
+      const remote = find(req);
+      const bearer = req.headers.authorization?.match(/^Bearer ([\w-]+)$/i)?.[1];
+      const directoryAccess = remote?.directoryKeyHash && bearer
+        && timingSafeEqual(createHash("sha256").update(bearer).digest(), remote.directoryKeyHash);
+      if (!remote || (!browserUser(req, remote) && !directoryAccess)) return reply.code(403).send();
+      return reply.header("cache-control", "no-store").send({
+        users: listAllUsersBasic().filter(user => remote.users.has(user.id)).map(user => ({
+          id: user.id, username: user.name, displayName: user.displayName ?? user.name,
+        })),
+      });
+    });
+
+    async function proxy(req: FastifyRequest, reply: FastifyReply) {
+      const remote = find(req);
+      const user = remote && browserUser(req, remote);
+      const target = remote && targetUrl(req, remote);
+      if (!remote || !user) return reply.code(403).send();
+      if (!target) return reply.code(400).send();
+      if (req.method !== "GET" && req.method !== "HEAD" && !sameOrigin(req)) return reply.code(403).send();
+      const headers: Record<string, string> = { "x-localapp-identity": assertion(remote, user, req.method, target) };
+      for (const name of requestHeaders) {
+        const value = req.headers[name];
+        if (typeof value === "string") headers[name] = value;
+      }
+      const transport = target.protocol === "https:" ? httpsRequest : httpRequest;
+      try {
+        const response = await new Promise<import("node:http").IncomingMessage>((resolve, reject) => {
+          const outgoing = transport(target, { method: req.method, headers }, resolve);
+          outgoing.once("error", reject);
+          outgoing.setTimeout(30_000, () => outgoing.destroy(new Error("Upstream idle timeout")));
+          const timeout = setTimeout(() => outgoing.destroy(), lifetimeSeconds * 1000);
+          const check = setInterval(() => { if (!browserUser(req, remote)) outgoing.destroy(); }, 5000);
+          reply.raw.once("close", () => {
+            clearTimeout(timeout);
+            clearInterval(check);
+            outgoing.destroy();
+          });
+          if (req.body instanceof Readable) {
+            req.body.once("error", error => outgoing.destroy(error));
+            req.body.pipe(outgoing);
+          } else outgoing.end();
+        });
+        reply.header("content-security-policy", "sandbox");
+        const status = response.statusCode ?? 502;
+        if (status >= 300 && status < 400 && status !== 304) {
+          response.destroy();
+          return reply.code(502).send({ error: "Remote application redirects are unsupported" });
+        }
+        for (const name of responseHeaders) {
+          const value = response.headers[name];
+          if (typeof value === "string") reply.header(name, value);
+        }
+        return reply.code(status).header("cache-control", "no-store").header("x-accel-buffering", "no")
+          .header("x-content-type-options", "nosniff").send(response);
+      } catch {
+        return reply.code(502).send({ error: "Remote application unavailable" });
+      }
+    }
+
+    app.route({
+      method: "GET",
+      exposeHeadRoute: false,
+      url: "/remote/:appId/proxy/*",
+      handler: proxy,
+      wsHandler(connection, req) {
+        const remote = find(req);
+        const user = remote && browserUser(req, remote);
+        const target = remote && targetUrl(req, remote);
+        const client = connection.socket;
+        if (!remote || !user || !target || !sameOrigin(req)) { client.close(1008); return; }
+        target.protocol = target.protocol === "https:" ? "wss:" : "ws:";
+        const upstream = new WebSocket(target, {
+          headers: { "x-localapp-identity": assertion(remote, user, "GET", target) },
+          handshakeTimeout: 10000,
+          maxPayload: 8 * 1024 * 1024,
+        });
+        client.pause();
+        upstream.once("open", () => client.resume());
+        sockets.add(client);
+        sockets.add(upstream);
+        const timer = setInterval(() => {
+          if (!browserUser(req, remote)) client.close(1008);
+        }, 5000);
+        const expires = setTimeout(() => client.close(1012), lifetimeSeconds * 1000);
+        client.on("close", () => {
+          sockets.delete(client);
+          clearInterval(timer);
+          clearTimeout(expires);
+          upstream.terminate();
+        });
+        upstream.on("close", () => { sockets.delete(upstream); client.close(); });
+        upstream.on("error", () => client.close(1011));
+        client.on("error", () => upstream.terminate());
+        client.on("message", (data, binary) => {
+          if (upstream.readyState === WebSocket.OPEN && upstream.bufferedAmount < 8 * 1024 * 1024) upstream.send(data, { binary });
+          else client.close(1013);
+        });
+        upstream.on("message", (data, binary) => {
+          if (client.readyState === WebSocket.OPEN && client.bufferedAmount < 8 * 1024 * 1024) client.send(data, { binary });
+          else upstream.terminate();
+        });
+      },
+    });
+    app.route({ method: methods.filter(method => method !== "GET"), url: "/remote/:appId/proxy/*", handler: proxy });
+  });
+}

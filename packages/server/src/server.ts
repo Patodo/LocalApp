@@ -101,6 +101,7 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Fas
     collaboration:options.collaboration??env.LOCALAPP_COLLABORATION!=="0",
     deviceServices:options.deviceServices??env.LOCALAPP_DEVICE_SERVICES!=="0",
     webRoot: options.webRoot,
+    remoteAppsFile: env.LOCALAPP_REMOTE_APPS_FILE,
     nativeClientRoot: options.nativeClientRoot ?? env.LOCALAPP_NATIVE_CLIENT_ROOT ?? path.resolve(__dirname, "../../../tmp/native-client-entry"),
     setupTokens: options.setupTokens ?? new SetupTokenStore(),
     configStore,
@@ -120,6 +121,7 @@ async function registerServerPluginsAndRoutes(
   app: FastifyInstance,
   options: {
     context: DshContext;
+    remoteAppsFile?: string;
     webRoot?: string;
     nativeClientRoot?: string;
     setupTokens: SetupTokenStore;
@@ -204,6 +206,10 @@ async function registerServerPluginsAndRoutes(
     source: platform.syncSource, userId: request => request.userId,
     authenticateUser: authPlugin, peers: platform.peerStore, authenticateAdministrator: adminAuth,
   });
+  if (hasPlatform && options.remoteAppsFile) {
+    const { registerRemoteApps } = await import("./routes/remote-apps.js");
+    await registerRemoteApps(app, options.remoteAppsFile);
+  }
   app.get("/health", async () => ({ status: "ok" }));
   app.get("/api/system/plugins", async () => ({
     success: true,
