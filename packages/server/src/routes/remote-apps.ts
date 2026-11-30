@@ -19,8 +19,20 @@ type RemoteApp = {
 };
 
 const lifetimeSeconds = 60;
-const requestHeaders = ["accept", "accept-language", "content-type", "content-length", "range", "if-range", "last-event-id"];
-const responseHeaders = ["content-type", "content-length", "content-encoding", "content-disposition", "content-range", "accept-ranges"];
+const requestHeaders = ["accept", "accept-language", "content-type", "content-length", "range", "if-range", "last-event-id", "accept-encoding", "if-none-match", "if-modified-since", "if-match", "if-unmodified-since", "cache-control"];
+const responseHeaders = ["content-type", "content-length", "content-encoding", "content-disposition", "content-range", "accept-ranges", "etag", "last-modified", "expires", "age", "date", "content-language", "retry-after"];
+function privateCacheControl(upstream: string | undefined): string {
+  if (!upstream) return "private";
+  if (/(^|,)\s*no-store\s*(,|$)/i.test(upstream)) return upstream;
+  const directives = upstream.split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/).map(value => value.trim());
+  const browserDirectives = directives.filter(value => value && !/^(?:public|private|s-maxage)\b/i.test(value));
+  return ["private", ...browserDirectives].join(", ");
+}
+
+function connectionTokens(value: string | undefined): Set<string> {
+  return new Set((value ?? "").toLowerCase().split(",").map(token => token.trim()));
+}
+
 const methods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"] as const;
 const assetPath = /^(?:[\w.-]+\/)*[\w.-]+\.(?:m?js)$/;
 
@@ -165,7 +177,9 @@ export async function registerRemoteApps(server: FastifyInstance, file: string) 
       if (!target) return reply.code(400).send();
       if (req.method !== "GET" && req.method !== "HEAD" && !sameOrigin(req)) return reply.code(403).send();
       const headers: Record<string, string> = { "x-localapp-identity": assertion(remote, user, req.method, target) };
+      const requestConnection = connectionTokens(req.headers.connection);
       for (const name of requestHeaders) {
+        if (requestConnection.has(name)) continue;
         const value = req.headers[name];
         if (typeof value === "string") headers[name] = value;
       }
@@ -174,11 +188,8 @@ export async function registerRemoteApps(server: FastifyInstance, file: string) 
         const response = await new Promise<import("node:http").IncomingMessage>((resolve, reject) => {
           const outgoing = transport(target, { method: req.method, headers }, resolve);
           outgoing.once("error", reject);
-          outgoing.setTimeout(30_000, () => outgoing.destroy(new Error("Upstream idle timeout")));
-          const timeout = setTimeout(() => outgoing.destroy(), lifetimeSeconds * 1000);
           const check = setInterval(() => { if (!browserUser(req, remote)) outgoing.destroy(); }, 5000);
           reply.raw.once("close", () => {
-            clearTimeout(timeout);
             clearInterval(check);
             outgoing.destroy();
           });
@@ -189,15 +200,30 @@ export async function registerRemoteApps(server: FastifyInstance, file: string) 
         });
         reply.header("content-security-policy", "sandbox");
         const status = response.statusCode ?? 502;
-        if (status >= 300 && status < 400 && status !== 304) {
-          response.destroy();
-          return reply.code(502).send({ error: "Remote application redirects are unsupported" });
+        const location = response.headers.location;
+        if (location) {
+          const destination = new URL(location, target);
+          if (destination.origin === remote.upstream.origin && destination.pathname.startsWith(remote.upstream.pathname)) {
+            reply.header("location", `/remote/${remote.id}/proxy/${destination.pathname.slice(remote.upstream.pathname.length)}${destination.search}${destination.hash}`);
+          } else if (destination.protocol === "https:" || destination.protocol === "http:") {
+            reply.header("location", destination.href);
+          }
         }
+        const responseConnection = connectionTokens(response.headers.connection);
         for (const name of responseHeaders) {
+          if (responseConnection.has(name)) continue;
           const value = response.headers[name];
           if (typeof value === "string") reply.header(name, value);
         }
-        return reply.code(status).header("cache-control", "no-store").header("x-accel-buffering", "no")
+        const vary = new Set([
+          ...(response.headers.vary ?? "").split(",").map(value => value.trim().toLowerCase()).filter(Boolean),
+          "accept-encoding", "cookie",
+        ]);
+        reply.header("vary", vary.has("*") ? "*" : [...vary].join(", "));
+        if (response.headers["cache-control"] || status !== 304) {
+          reply.header("cache-control", privateCacheControl(response.headers["cache-control"]));
+        }
+        return reply.code(status).header("x-accel-buffering", "no")
           .header("x-content-type-options", "nosniff").send(response);
       } catch {
         return reply.code(502).send({ error: "Remote application unavailable" });
@@ -228,11 +254,9 @@ export async function registerRemoteApps(server: FastifyInstance, file: string) 
         const timer = setInterval(() => {
           if (!browserUser(req, remote)) client.close(1008);
         }, 5000);
-        const expires = setTimeout(() => client.close(1012), lifetimeSeconds * 1000);
         client.on("close", () => {
           sockets.delete(client);
           clearInterval(timer);
-          clearTimeout(expires);
           upstream.terminate();
         });
         upstream.on("close", () => { sockets.delete(upstream); client.close(); });
