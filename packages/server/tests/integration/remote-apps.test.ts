@@ -1,4 +1,5 @@
 import { createHmac, randomBytes } from "node:crypto";
+import { gzipSync } from "node:zlib";
 import fs from "node:fs";
 import { createServer } from "node:http";
 import { once } from "node:events";
@@ -32,7 +33,21 @@ it("mounts remote modules and brokers HTTP, streams and sockets for current appl
         response.writeHead(200, { "content-type": "text/event-stream" });
         response.write("data: first\n\n");
         setTimeout(() => response.end("data: last\n\n"), 100);
+      } else if (request.url?.startsWith("/embedded/plugins/??")) {
+        response.setHeader("etag", '"fixture-js"');
+        response.setHeader("last-modified", "Mon, 01 Jun 2026 00:00:00 GMT");
+        response.setHeader("cache-control", "public, max-age=3600");
+        response.setHeader("vary", "Accept-Language");
+        if (request.headers["if-none-match"] === '"fixture-js"') {
+          response.writeHead(304).end();
+        } else {
+          response.setHeader("content-type", "text/javascript");
+          expect(request.headers["accept-encoding"]).toContain("gzip");
+          response.setHeader("content-encoding", "gzip");
+          response.end(gzipSync("export const plugin = true;"));
+        }
       } else if (request.url === "/embedded/entry.mjs") {
+        response.setHeader("cache-control", "no-store");
         response.writeHead(200, { "content-type": "text/javascript" });
         response.end("export function mount(element) { element.textContent = 'fixture ready'; return () => element.replaceChildren(); }");
       } else if (request.url === "/embedded/files") {
@@ -42,6 +57,7 @@ it("mounts remote modules and brokers HTTP, streams and sockets for current appl
       } else {
         response.setHeader("content-type", "application/json");
         response.setHeader("set-cookie", "foreign=blocked");
+        response.setHeader("cache-control", "no-store");
         response.end(JSON.stringify(identity));
       }
     } catch { response.writeHead(500).end(); }
@@ -105,8 +121,23 @@ it("mounts remote modules and brokers HTTP, streams and sockets for current appl
         expect(await page.locator("#remote-app").textContent()).toBe("");
       } finally { await browser.close(); }
     }
+    expect((await get("/proxy/entry.mjs", ownerHeaders)).headers.get("cache-control")).toBe("no-store");
+    const bundle = "/proxy/plugins/??%40fixture/client.js,other/client.js&rev=1";
+    const compressed = await get(bundle, ownerHeaders);
+    expect(compressed.headers.get("content-encoding")).toBe("gzip");
+    expect(compressed.headers.get("cache-control")).toBe("private, max-age=3600");
+    expect(compressed.headers.get("vary")).toContain("cookie");
+    expect(compressed.headers.get("vary")).toContain("accept-encoding");
+    expect(await compressed.text()).toBe("export const plugin = true;");
+    const etag = compressed.headers.get("etag")!;
+    const rechecked = await get(bundle, { ...ownerHeaders, "if-none-match": etag });
+    expect(rechecked.status).toBe(304);
+    expect(await rechecked.text()).toBe("");
+    expect(rechecked.headers.get("etag")).toBe(etag);
+    expect((await get(bundle, { cookie: outsider.cookie, "if-none-match": etag })).status).toBe(403);
     const identity = await get("/proxy/api/me?check=1", { ...ownerHeaders, "x-localapp-identity": "forged", authorization: "Bearer foreign" });
     expect(identity.headers.get("set-cookie")).toBeNull();
+    expect(identity.headers.get("cache-control")).toBe("no-store");
     expect(await identity.json()).toMatchObject({ sub: owner.id });
     expect(await (await get("/proxy/api/me", { cookie: member.cookie })).json()).toMatchObject({ sub: member.id });
     expect((await (await get("/users", ownerHeaders)).json()).users.map((user: { id: string }) => user.id).sort()).toEqual([owner.id, member.id].sort());
@@ -129,6 +160,7 @@ it("mounts remote modules and brokers HTTP, streams and sockets for current appl
     await new Promise<void>(resolve => { socket.once("close", () => resolve()); socket.close(); });
     expect((await fetch(base + "/api/auth/logout", { method: "POST", headers: ownerHeaders })).status).toBe(200);
     expect((await get("/proxy/api/me", ownerHeaders)).status).toBe(403);
+    expect((await get(bundle, { ...ownerHeaders, "if-none-match": etag })).status).toBe(403);
   } finally {
     await app?.close();
     for (const socket of wsServer.clients) socket.terminate();
