@@ -43,3 +43,5 @@ LocalApp 使用浏览器会话及登记中的用户 ID 判断能否访问，管�
 `GET /remote/example-app/users` 供已登录且有访问权的嵌入前端读取可选成员，返回 `{ users: [{ id, username, displayName }] }`，只包含配置允许访问该应用的现存账号。如上游后端也需要查询目录，可选配 `directoryKeyFile`，使用另一个独立随机密钥，通过 `Authorization: Bearer <directory-key>` 调用同一目录。目录密钥只允许读取该应用的目录，不能访问页面或业务代理。不要在浏览器使用此密钥。
 
 本地 Agent 脚本和 MCP 继续请求 示例应用 自有服务地址，沿用 示例应用 任务凭据。LocalApp 代理仅支持已登录的浏览器会话，不转发浏览器 Cookie、Authorization 或客户端声明的身份头，也不会将上游 Set-Cookie 写进平台会话。
+
+`allUsers: true` 可让所有已登录的 LocalApp 用户访问该远程应用，用户目录也会返回所有平台用户（包括之后新增的用户）。默认值为 `false`，继续按 `userIds` 筛选。此选项不会开放匿名访问，也不会把普通用户变成应用管理员。

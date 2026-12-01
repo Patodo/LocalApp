@@ -11,7 +11,7 @@ import { createAuthSession } from "../../src/lib/auth-sessions.js";
 import { closeMetaDb, findUserByName } from "../../src/lib/meta-sqlite.js";
 import { SetupTokenStore } from "../../src/lib/setup-token-store.js";
 
-it("mounts remote modules and brokers HTTP, streams and sockets for current application members", async () => {
+it.each([false, true])("brokers authenticated remote access with allUsers=%s", async (allUsers) => {
   const dataDir = fs.mkdtempSync(path.resolve("../../tmp/remote-app-"));
   const key = randomBytes(32);
   const token = new SetupTokenStore();
@@ -77,7 +77,7 @@ it("mounts remote modules and brokers HTTP, streams and sockets for current appl
   fs.writeFileSync(directoryKeyFile, directoryKey, { mode: 0o600 });
   fs.writeFileSync(keyPath, key.toString("base64url"), { mode: 0o600 });
   fs.writeFileSync(registry, JSON.stringify([{
-    id: "fixture", title: "Remote fixture", userIds: ["fixture-owner", "fixture-member"], entry: "entry.mjs",
+    id: "fixture", title: "Remote fixture", allUsers, userIds: ["fixture-owner", "fixture-member"], entry: "entry.mjs",
     upstream: `http://127.0.0.1:${address.port}/embedded/`, signingKeyFile: keyPath, directoryKeyFile,
   }]));
   let app: Awaited<ReturnType<typeof buildServer>> | undefined;
@@ -101,7 +101,7 @@ it("mounts remote modules and brokers HTTP, streams and sockets for current appl
     const endpoint = "/remote/fixture";
     const get = (route: string, headers?: Record<string, string>) => fetch(base + endpoint + route, { headers });
     expect((await get("")).status).toBe(403);
-    expect((await get("/proxy/api/me", { cookie: outsider.cookie })).status).toBe(403);
+    expect((await get("/proxy/api/me", { cookie: outsider.cookie })).status).toBe(allUsers ? 200 : 403);
     const html = await (await get("", ownerHeaders)).text();
     expect(html).toContain('id="remote-app"');
     expect(html).toContain('await entry.mount(root, options)');
@@ -134,13 +134,13 @@ it("mounts remote modules and brokers HTTP, streams and sockets for current appl
     expect(rechecked.status).toBe(304);
     expect(await rechecked.text()).toBe("");
     expect(rechecked.headers.get("etag")).toBe(etag);
-    expect((await get(bundle, { cookie: outsider.cookie, "if-none-match": etag })).status).toBe(403);
+    expect((await get(bundle, { cookie: outsider.cookie, "if-none-match": etag })).status).toBe(allUsers ? 304 : 403);
     const identity = await get("/proxy/api/me?check=1", { ...ownerHeaders, "x-localapp-identity": "forged", authorization: "Bearer foreign" });
     expect(identity.headers.get("set-cookie")).toBeNull();
     expect(identity.headers.get("cache-control")).toBe("no-store");
     expect(await identity.json()).toMatchObject({ sub: owner.id });
     expect(await (await get("/proxy/api/me", { cookie: member.cookie })).json()).toMatchObject({ sub: member.id });
-    expect((await (await get("/users", ownerHeaders)).json()).users.map((user: { id: string }) => user.id).sort()).toEqual([owner.id, member.id].sort());
+    expect((await (await get("/users", ownerHeaders)).json()).users.map((user: { id: string }) => user.id).sort()).toEqual((allUsers ? [owner.id, member.id, outsider.id] : [owner.id, member.id]).sort());
     const directoryHeaders = { authorization: `Bearer ${directoryKey}` };
     expect((await get("/users", directoryHeaders)).status).toBe(200);
     expect((await get("/proxy/api/me", directoryHeaders)).status).toBe(403);

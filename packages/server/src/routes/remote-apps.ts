@@ -15,6 +15,7 @@ type RemoteApp = {
   upstream: URL;
   entry: string;
   users: Set<string>;
+  allUsers: boolean;
   key: Buffer;
   directoryKeyHash?: Buffer;
 };
@@ -39,7 +40,7 @@ const assetPath = /^(?:[\w.-]+\/)*[\w.-]+\.(?:m?js)$/;
 
 function readRegistry(file: string): Map<string, RemoteApp> {
   const entries = JSON.parse(readFileSync(file, "utf8")) as Array<{
-    id: string; title: string; upstream: string; entry: string; userIds: string[]; signingKeyFile: string; directoryKeyFile?: string;
+    id: string; title: string; upstream: string; entry: string; userIds: string[]; allUsers?: boolean; signingKeyFile: string; directoryKeyFile?: string;
   }>;
   if (!Array.isArray(entries)) throw new Error("Remote application registry must be an array");
   const registry = new Map<string, RemoteApp>();
@@ -49,6 +50,7 @@ function readRegistry(file: string): Map<string, RemoteApp> {
       || typeof entry.title !== "string" || !entry.title.trim()
       || !assetPath.test(entry.entry) || entry.entry.split("/").some(part => part === ".." || part === ".")
       || !["http:", "https:"].includes(upstream.protocol) || upstream.username || upstream.password || upstream.search || upstream.hash
+      || (entry.allUsers !== undefined && typeof entry.allUsers !== "boolean")
       || !Array.isArray(entry.userIds) || !entry.userIds.every(id => typeof id === "string" && id.length > 0)) {
       throw new Error("Invalid LocalApp remote application registration");
     }
@@ -64,7 +66,7 @@ function readRegistry(file: string): Map<string, RemoteApp> {
       }
       directoryKeyHash = createHash("sha256").update(directoryKey).digest();
     }
-    registry.set(entry.id, { id: entry.id, title: entry.title, upstream, entry: entry.entry, users: new Set(entry.userIds), key, directoryKeyHash });
+    registry.set(entry.id, { id: entry.id, title: entry.title, upstream, entry: entry.entry, users: new Set(entry.userIds), allUsers: entry.allUsers === true, key, directoryKeyHash });
   }
   return registry;
 }
@@ -72,7 +74,7 @@ function readRegistry(file: string): Map<string, RemoteApp> {
 async function browserUser(request: FastifyRequest, app: RemoteApp, postgres?: PostgresAuthStore) {
   const token = request.cookies.token;
   const session = token && (postgres ? await postgres.resolveAuthSession(token) : resolveAuthSession(token));
-  if (!session || !app.users.has(session.userId)) return null;
+  if (!session || (!app.allUsers && !app.users.has(session.userId))) return null;
   return (postgres ? await postgres.findUserById(session.userId) : findUserById(session.userId)) ?? null;
 }
 
@@ -175,7 +177,7 @@ export async function registerRemoteApps(server: FastifyInstance, file: string, 
       if (!remote || (!directoryAccess && !await identify(req, remote))) return reply.code(403).send();
       const users = postgres ? await postgres.listAllUsersBasic() : listAllUsersBasic();
       return reply.header("cache-control", "no-store").send({
-        users: users.filter(user => remote.users.has(user.id)).map(user => ({
+        users: users.filter(user => remote.allUsers || remote.users.has(user.id)).map(user => ({
           id: user.id, username: user.name, displayName: user.displayName ?? user.name,
         })),
       });
