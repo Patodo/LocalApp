@@ -3,7 +3,7 @@ import { RequestLogger } from "@localapp/dsh-app-platform/request-logger";
 import Fastify from "fastify";
 import { AnalyticsStore } from "@localapp/dsh-app-platform/analytics";
 
-it.each(["before-listen", "after-listen"])("stops HTTP logging when the platform stops %s", async phase => {
+it.each(["before-listen", "after-listen", "retention-disabled"])("stops HTTP logging when the platform stops %s", async phase => {
   const { Context } = await import("@deepseek-ai/cordis");
   const { default: ApplicationPlatform } = await import("@localapp/dsh-app-platform");
   const requests = vi.fn();
@@ -17,7 +17,7 @@ it.each(["before-listen", "after-listen"])("stops HTTP logging when the platform
     await context.plugin(ApplicationPlatform, { analytics, requestLogger: logger, owner: () => undefined, application: () => undefined, canAccess: () => false });
     const platform = context.localappApps;
     platform.registerRequestLogging(app, {
-      scope: "primary", identity: () => ({ userId: "alice", visitorId: null }),
+      scope: "primary", retentionDays: phase === "retention-disabled" ? 0 : undefined, identity: () => ({ userId: "alice", visitorId: null }),
     });
     for (const url of ["/api/value", "/alice/demo/api/value", "/home"]) app.get(url, async () => ({ success: true }));
     if (phase === "before-listen") await context.fiber.dispose();
@@ -26,13 +26,13 @@ it.each(["before-listen", "after-listen"])("stops HTTP logging when the platform
     await fetch(base + "/alice/demo/api/value");
     await fetch(base + "/home");
     const records = logger.listRecentRequestLogs("primary");
-    if (phase === "after-listen") {
+    if (phase !== "before-listen") {
       expect(records).toEqual([
         expect.objectContaining({ path: "/alice/demo/api/value", userId: "alice" }),
         expect.objectContaining({ path: "/api/value", userId: "alice" }),
       ]);
       expect(start).toHaveBeenCalledOnce();
-      expect(clean).toHaveBeenCalledOnce();
+      expect(clean).toHaveBeenCalledTimes(phase === "retention-disabled" ? 0 : 1);
     } else {
       expect(records).toEqual([]);
       expect(start).not.toHaveBeenCalled();

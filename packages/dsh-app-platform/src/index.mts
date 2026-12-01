@@ -105,6 +105,7 @@ export class ApplicationPlatform extends Service {
   async initializeStorage(host: {
     config: contentStorage.ContentStorageConfig;
     migrationsDir: string;
+    sqliteApplicationMigrations?: boolean;
     hasAccounts(): boolean | Promise<boolean>;
     logger?: Pick<Console, "warn">;
   }) {
@@ -115,13 +116,14 @@ export class ApplicationPlatform extends Service {
       path.dirname(dbPath), database.isCurrentDbQueueOwner(dbPath)));
     await contentStorage.initContentStorage(host.config);
     this.assertActive();
-    if (await host.hasAccounts()) await applyPlatformMigrationsToAllApps({
+    if (host.sqliteApplicationMigrations !== false && await host.hasAccounts()) await applyPlatformMigrationsToAllApps({
       dataDir: host.config.dataDir, migrationsDir: host.migrationsDir, logger: host.logger,
     });
     this.assertActive();
   }
   registerRequestLogging(app: FastifyInstance, host: {
     scope: string;
+    retentionDays?: number;
     identity(request: FastifyRequest): { userId: string | null; visitorId: string | null };
   }) {
     this.assertActive();
@@ -139,7 +141,7 @@ export class ApplicationPlatform extends Service {
     app.addHook("onListen", async () => {
       if (!this.active) return;
       this.store.requestLogger?.startRequestLogger();
-      await this.store.analytics?.cleanOldLogs();
+      if (host.retentionDays !== 0) await this.store.analytics?.cleanOldLogs(host.retentionDays);
     });
   }
   registerSynchronizationRoutes(app: FastifyInstance, host: {

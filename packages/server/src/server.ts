@@ -279,6 +279,7 @@ async function registerServerPluginsAndRoutes(
   const shadowSession = hasPlatform ? registerShadowSessions(app, peerKeyOwner) : undefined;
   if (hasPlatform) await pluginContext.localappApps.initializeStorage({
     config: app.config, migrationsDir: path.resolve(__dirname, "../platform-migrations"),
+    sqliteApplicationMigrations: !postgresApps,
     hasAccounts: async () => !(await isSetupRequired()), logger: console,
   });
   if (hasPlatform) await app.register(verificationPlugin, { createStore: directory => pluginContext.localappApps.verification(directory,
@@ -512,8 +513,11 @@ async function registerServerPluginsAndRoutes(
     },
   });
 
+  const configuredRetention = options.env.LOCALAPP_LOG_RETENTION_DAYS;
+  const retentionDays = configuredRetention && /^\d+$/.test(configuredRetention) ? Number(configuredRetention) : undefined;
   if (platform) pluginContext.localappApps.registerRequestLogging(app, {
     scope: app.config.dataDir,
+    retentionDays: retentionDays !== undefined && retentionDays <= 36500 ? retentionDays : undefined,
     identity: request => ({ userId: request.userId || null, visitorId: request.visitorId || null }),
   });
 
