@@ -107,7 +107,7 @@ function shell(app: RemoteApp) {
   const base = `/remote/${app.id}/proxy/`;
   const options = JSON.stringify({ baseUrl: base, directoryUrl: `/remote/${app.id}/users` });
   return `<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${escapeHtml(app.title)} · LocalApp</title><link rel="icon" href="/home/localapp-icon.svg">
+<title>${escapeHtml(app.title)} · LocalApp</title><link rel="icon" href="/home/localapp-icon.svg" type="image/svg+xml">
 <style>body{margin:0;font:14px system-ui,sans-serif}header{display:flex;align-items:center;gap:16px;height:48px;padding:0 16px;border-bottom:1px solid #d4d4d4}#remote-app{height:calc(100dvh - 49px);overflow:auto}</style>
 <header><a href="/">LocalApp</a><strong>${escapeHtml(app.title)}</strong></header><main id="remote-app"><p role="status">正在加载应用…</p></main>
 <script type="module">

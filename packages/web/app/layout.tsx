@@ -21,6 +21,7 @@ const geistMono = Geist_Mono({
 export const metadata: Metadata = {
   title: "LocalApp",
   description: "Build and share apps",
+  icons: { icon: { url: "/home/localapp-icon.svg", type: "image/svg+xml" } },
 };
 
 export default function RootLayout({
