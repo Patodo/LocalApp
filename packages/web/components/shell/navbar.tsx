@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { CircleDot, Star, LogIn, Sparkles, Save, Undo2, Redo2, Users, Code2 } from "lucide-react";
+import { TitleNoticeView, type TitleNotice } from "./title-notice";
 import { Button } from "@/components/ui/button";
 import { useAuthModals } from "@/components/auth-modals/auth-provider";
 
@@ -25,6 +26,8 @@ export interface PlatformEditSession {
 
 interface NavbarProps {
   pageName: string;
+  notice?: TitleNotice | null;
+  onDismissNotice?: () => void;
   previewControls?: React.ReactNode;
   onOpenDevelopment?: () => void;
   user: UserData | null;
@@ -42,7 +45,7 @@ interface NavbarProps {
   presenceSnapshot?: PresenceSnapshot | null;
 }
 
-export function Navbar({ onOpenDevelopment, previewControls, pageName, user, favCount, isFavorited, onToggleFavorite, onOpenIssues, openIssueCount, aiMode, aiOpen, onToggleAI, bell, editSession, presenceCount, presenceSnapshot }: NavbarProps) {
+export function Navbar({ notice, onDismissNotice, onOpenDevelopment, previewControls, pageName, user, favCount, isFavorited, onToggleFavorite, onOpenIssues, openIssueCount, aiMode, aiOpen, onToggleAI, bell, editSession, presenceCount, presenceSnapshot }: NavbarProps) {
   const { openLogin } = useAuthModals();
   const initial = user ? (user.displayName || user.name).charAt(0).toUpperCase() : "?";
   const editBusy = editSession?.busy ?? false;
@@ -70,7 +73,7 @@ export function Navbar({ onOpenDevelopment, previewControls, pageName, user, fav
 
   return (
     <nav className={`flex shrink-0 flex-col bg-card ${previewControls ? "localapp-preview-navbar" : ""}`}>
-      <div className="flex items-center justify-between px-4 py-2 text-sm">
+      <div className="flex select-none items-center justify-between gap-2 px-4 py-2 text-sm">
       <div className="flex min-w-0 items-center gap-2" data-testid="localapp-platform-nav-left">
         <strong className="max-w-[200px] truncate">{pageName}</strong>
         {previewControls}
@@ -183,7 +186,11 @@ export function Navbar({ onOpenDevelopment, previewControls, pageName, user, fav
         {bell}
       </div>
 
-      <div className="flex items-center gap-3" data-testid="localapp-platform-nav-right">
+      <div className="flex min-w-0 basis-0 flex-1 justify-center">
+        <TitleNoticeView notice={notice} onDismiss={onDismissNotice} />
+      </div>
+
+      <div className="flex shrink-0 items-center gap-3" data-testid="localapp-platform-nav-right">
         <Button
           variant="ghost"
           size="sm"
@@ -232,7 +239,7 @@ export function Navbar({ onOpenDevelopment, previewControls, pageName, user, fav
         )}
       </div>
       </div>
-      <div className={`h-[3px] ${previewControls ? "bg-sky-400/70" : "bg-gradient-to-r from-indigo-500 via-fuchsia-500 to-orange-400"}`} />
+      <div data-localapp-notice-ribbon className={`h-[3px] ${previewControls ? "bg-sky-400/70" : "bg-gradient-to-r from-indigo-500 via-fuchsia-500 to-orange-400"}`} />
     </nav>
   );
 }

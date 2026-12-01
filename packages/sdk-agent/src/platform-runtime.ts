@@ -23,6 +23,11 @@ export interface OpenRouteOptions {
   href: string;
 }
 
+export interface NotifyOptions {
+  message: string;
+  level?: "info" | "success" | "warning" | "error";
+}
+
 export interface ConfirmOptions {
   title?: string;
   message: string;
@@ -36,6 +41,7 @@ export interface PlatformRuntime {
   getServerTime(): Promise<{ now: string }>;
   copyText(text: string): Promise<{ success: true }>;
   downloadFile(options: DownloadFileOptions): Promise<{ success: true }>;
+  notify(options: NotifyOptions): Promise<{ success: true }>;
   confirm(options: ConfirmOptions): Promise<boolean>;
   openRoute(options: OpenRouteOptions): Promise<{ success: true }>;
   ai: {
@@ -119,6 +125,7 @@ export function createPlatformRuntime(options: CreatePlatformRuntimeOptions = {}
     getServerTime: () => request<{ now: string }>("getServerTime"),
     copyText: (text: string) => request<{ success: true }>("copyText", { text }),
     downloadFile: (payload: DownloadFileOptions) => request<{ success: true }>("downloadFile", payload),
+    notify: (payload) => request<{ success: true }>("notify", payload),
     confirm: (payload: ConfirmOptions) => request<boolean>("confirm", payload),
     openRoute: (payload: OpenRouteOptions) => request<{ success: true }>("openRoute", payload),
     ai: {
@@ -149,6 +156,7 @@ export const platform: PlatformRuntime = {
   getServerTime: () => getPlatformSingleton().getServerTime(),
   copyText: (text: string) => getPlatformSingleton().copyText(text),
   downloadFile: (options: DownloadFileOptions) => getPlatformSingleton().downloadFile(options),
+  notify: (options) => getPlatformSingleton().notify(options),
   confirm: (options: ConfirmOptions) => getPlatformSingleton().confirm(options),
   openRoute: (options: OpenRouteOptions) => getPlatformSingleton().openRoute(options),
   ai: {

@@ -110,9 +110,10 @@ function shell(app: RemoteApp) {
   const options = JSON.stringify({ baseUrl: base, directoryUrl: `/remote/${app.id}/users` });
   return `<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${escapeHtml(app.title)} · LocalApp</title><link rel="icon" href="/home/localapp-icon.svg" type="image/svg+xml">
-<style>body{margin:0;font:14px system-ui,sans-serif}header{display:flex;align-items:center;gap:16px;height:48px;padding:0 16px;border-bottom:1px solid #d4d4d4}#remote-app{height:calc(100dvh - 49px);overflow:auto}</style>
-<header><a href="/">LocalApp</a><strong>${escapeHtml(app.title)}</strong></header><main id="remote-app"><p role="status">正在加载应用…</p></main>
+<style>body{margin:0;font:14px system-ui,sans-serif}#localapp-titlebar{user-select:none;-webkit-user-select:none;display:flex;align-items:center;gap:16px;height:48px;padding:0 16px;border-bottom:3px solid;border-image:linear-gradient(90deg,#6366f1,#d946ef,#fb923c) 1}#localapp-title-notice{min-width:0;flex:1;text-align:center}#localapp-title-notice .notice-trigger{display:inline-block;box-sizing:border-box;max-width:100%;padding:5px 10px;border:1px solid currentColor;border-radius:6px;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle;cursor:pointer;user-select:none;-webkit-user-select:none}#localapp-title-notice .notice-full{box-sizing:border-box;margin:56px auto 0;width:min(24rem,calc(100vw - 24px));padding:16px;border:1px solid #d4d4d4;border-radius:16px;background:Canvas;color:CanvasText;text-align:left;box-shadow:0 4px 16px #0002}#localapp-title-notice:has(.notice-full:popover-open) .notice-trigger{opacity:0;pointer-events:none}#localapp-title-notice .notice-full p{user-select:text;-webkit-user-select:text;max-height:40vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}#localapp-title-notice .notice-actions{display:flex;gap:8px}#localapp-title-notice [data-level=info]{color:#075985;background:#f0f9ff}#localapp-title-notice [data-level=success]{color:#065f46;background:#ecfdf5}#localapp-title-notice [data-level=warning]{color:#92400e;background:#fffbeb}#localapp-title-notice [data-level=error]{color:#b91c1c;background:#fef2f2}#remote-app{height:calc(100dvh - 51px);overflow:auto}</style>
+<header id="localapp-titlebar" data-localapp-notice-ribbon><a href="/">LocalApp</a><strong>${escapeHtml(app.title)}</strong><div id="localapp-title-notice"></div></header><main id="remote-app"><p role="status">正在加载应用…</p></main>
 <script type="module">
+import { animateTitleNoticeLiquid, stopTitleNoticeLiquid } from "/home/title-notice-liquid.mjs";
 const root = document.getElementById("remote-app");
 const options = ${options};
 options.baseUrl = new URL(options.baseUrl, location.origin).href;
@@ -120,6 +121,94 @@ options.apiBaseUrl = options.baseUrl;
 const ws = new URL(options.baseUrl);
 ws.protocol = location.protocol === "https:" ? "wss:" : "ws:";
 options.wsBaseUrl = ws.href;
+const noticeSlot = document.getElementById("localapp-title-notice");
+let noticeTimeout;
+function notify({ message, level = "info" } = {}) {
+  if (typeof message !== "string" || !message.trim() || message.trim().length > 500 ||
+      !["info", "success", "warning", "error"].includes(level)) {
+    throw new Error("通知需要 1–500 字的消息和有效的级别");
+  }
+  message = message.trim();
+  const current = noticeSlot.firstElementChild;
+  if (current?.dataset.message === message && current.dataset.level === level) return { success: true };
+  clearTimeout(noticeTimeout);
+  const notice = document.createElement("button");
+  notice.type = "button";
+  notice.className = "notice-trigger";
+  notice.dataset.level = level;
+  notice.dataset.message = message;
+  notice.textContent = message + " ▾";
+  const panel = document.createElement("div");
+  panel.id = "localapp-notice-full";
+  panel.className = "notice-full";
+  panel.popover = "auto";
+  panel.setAttribute("role", "dialog");
+  panel.setAttribute("aria-label", "通知全文");
+  notice.setAttribute("popovertarget", panel.id);
+  const body = document.createElement("p");
+  body.textContent = message;
+  const actions = document.createElement("div");
+  actions.className = "notice-actions";
+  const copy = document.createElement("button");
+  copy.type = "button";
+  copy.textContent = "复制";
+  copy.onclick = async () => {
+    try {
+      if (navigator.clipboard) await navigator.clipboard.writeText(message);
+      else {
+        const selection = window.getSelection();
+        const range = document.createRange();
+        range.selectNodeContents(body);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        if (!document.execCommand("copy")) throw new Error("Copy failed");
+        selection.removeAllRanges();
+      }
+      copy.textContent = "已复制";
+    } catch {
+      copy.textContent = "复制失败";
+    }
+  };
+  const close = document.createElement("button");
+  close.type = "button";
+  close.textContent = "关闭通知";
+  close.onclick = () => noticeSlot.replaceChildren();
+  actions.append(copy, close);
+  panel.append(body, actions);
+  const schedule = () => {
+    clearTimeout(noticeTimeout);
+    if (notice.isConnected && !panel.matches(":popover-open")) {
+      noticeTimeout = setTimeout(() => noticeSlot.replaceChildren(), level === "error" ? 8000 : 5000);
+    }
+  };
+  panel.addEventListener("beforetoggle", (event) => {
+    if (event.newState === "open") clearTimeout(noticeTimeout);
+  });
+  panel.addEventListener("toggle", () => {
+    schedule();
+    if (panel.matches(":popover-open")) animateTitleNoticeLiquid(notice, panel, [body, actions], level);
+    else stopTitleNoticeLiquid(panel);
+  });
+  noticeSlot.replaceChildren(notice, panel);
+  schedule();
+  return { success: true };
+}
+options.notify = async (payload) => notify(payload);
+window.addEventListener("localapp:platform_request", (event) => {
+  const request = event.detail;
+  if (request?.type !== "localapp:platform_request" || request.capability !== "notify" || typeof request.id !== "string") return;
+  event.preventDefault();
+  let response;
+  try {
+    response = { ok: true, result: notify(request.payload ?? {}) };
+  } catch (error) {
+    response = { ok: false, error: error.message };
+  }
+  window.dispatchEvent(new MessageEvent("message", {
+    origin: location.origin,
+    data: { type: "localapp:platform_response", id: request.id, ...response },
+  }));
+});
 let dispose, disposed = false;
 async function mount() {
   try {

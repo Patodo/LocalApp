@@ -72,17 +72,19 @@ export function clearIssueCommentDeepLinkUrl(source: URL, commentId?: number): U
   return url;
 }
 
-export async function copyIssueUrl(text: string, timeoutMs = 500): Promise<void> {
+export async function copyIssueUrl(text: string, timeoutMs = 500, container: HTMLElement = document.body): Promise<void> {
   const legacyCopy = () => {
     const textarea = document.createElement("textarea");
     textarea.value = text;
     textarea.setAttribute("readonly", "");
     textarea.style.position = "fixed";
     textarea.style.opacity = "0";
-    document.body.appendChild(textarea);
+    const previousFocus = document.activeElement;
+    container.appendChild(textarea);
     textarea.select();
     const copied = typeof document.execCommand === "function" && document.execCommand("copy");
     textarea.remove();
+    if (previousFocus instanceof HTMLElement) previousFocus.focus({ preventScroll: true });
     return copied;
   };
   if (legacyCopy()) return;

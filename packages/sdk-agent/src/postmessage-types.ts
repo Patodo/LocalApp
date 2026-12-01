@@ -26,6 +26,7 @@ export type PlatformCapability =
   | "getServerTime"
   | "copyText"
   | "downloadFile"
+  | "notify"
   | "confirm"
   | "openRoute"
   | "auth.login"

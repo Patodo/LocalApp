@@ -4,6 +4,7 @@ import {installPreviewPageContext} from "../development/page-context";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import {DevelopmentPreviewBar} from "./development-preview-bar";
+import { parseTitleNotice, type TitleNotice } from "./title-notice";
 import { Navbar, type PlatformEditSession, type PresenceSnapshot } from "./navbar";
 import { IssuesModal } from "./issues-modal";
 import { AppConversationDock } from "../development/app-conversation-dock";
@@ -147,6 +148,9 @@ export function PlatformShell({ userId, name }: { userId: string; name: string }
   const router = useRouter();
   const { openLogin } = useAuthModals();
   const [user, setUser] = useState<UserData | null>(null);
+  const [notice, setNotice] = useState<TitleNotice | null>(null);
+  const dismissNotice = useCallback(() => setNotice(null), []);
+  useEffect(() => setNotice(null), [userId, name]);
   const [ready, setReady] = useState(false);
   const [developmentEnabled, setDevelopmentEnabled] = useState<boolean | null>(null);
   const [meta, setMeta] = useState<PageMeta | null>(null);
@@ -627,6 +631,12 @@ export function PlatformShell({ userId, name }: { userId: string; name: string }
           downloadFromShell(message.payload);
           respondToPlatformRequest(message.id, true, { success: true });
           break;
+        case "notify": {
+          const next = parseTitleNotice(message.payload);
+          setNotice((current) => current?.message === next.message && current.level === next.level ? current : next);
+          respondToPlatformRequest(message.id, true, { success: true });
+          break;
+        }
         case "confirm": {
           const payload = payloadObject(message.payload);
           setConfirmDialog({
@@ -749,6 +759,8 @@ export function PlatformShell({ userId, name }: { userId: string; name: string }
         <Navbar
           previewControls={developmentPreviewUrl && isOwner ? <DevelopmentPreviewBar key={new URL(developmentPreviewUrl,window.location.origin).searchParams.get("previewId") ?? developmentPreviewUrl} url={developmentPreviewUrl} onPreview={setDevelopmentPreviewUrl} onClose={()=>setDevelopmentPreviewUrl(null)}/> : undefined}
           pageName={name}
+          notice={notice}
+          onDismissNotice={dismissNotice}
           onOpenDevelopment={developerConversationEnabled && !meta?.developmentPreview ? () => { aiVisible.current = true; setAiOpen(true); setDeveloperReveal(value => value + 1); } : undefined}
           user={user}
           favCount={favCount}
