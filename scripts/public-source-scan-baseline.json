@@ -216,7 +216,7 @@
     {
       "path": "packages/dsh-agent-runtime/src/harness.mts",
       "rule": "POSSIBLE_CREDENTIAL",
-      "sha256": "783a4948e7995b2a21d055761dc9b85e1458de14699693def94321cac8e2fc84",
+      "sha256": "e279b1a26dc781b2326f141fb59a297bbe2b705b6fd58625b593fafbf8ed33a4",
       "reason": "Model credential environment variable name; no credential value."
     },
     {
@@ -228,7 +228,7 @@
     {
       "path": "packages/dsh-device-services/src/device-notifications-routes.cts",
       "rule": "POSSIBLE_CREDENTIAL",
-      "sha256": "46a47bd5e574c186296b0b5dc105fa670add4b10150546af7f51e9b856a30e60",
+      "sha256": "8b91569743a90acbc7d44077875f6c8eb115df3a8a5afd1eb6c99eec821ce581",
       "reason": "HTTP header name for notification control; no credential value."
     },
     {
