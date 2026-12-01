@@ -26,7 +26,7 @@ it("keeps formal and verification presence in separate transient channels", asyn
     await handlers.handlePresenceEvents(request("verification", true), verification.reply, "owner", "demo");
     expect(live.latest().count).toBe(1);
     expect(verification.latest().count).toBe(1);
-    handlers.handlePresenceLeaseMutation(request("live-two"), live.reply, "owner", "demo", "heartbeat");
+    await handlers.handlePresenceLeaseMutation(request("live-two"), live.reply, "owner", "demo", "heartbeat");
     expect(live.latest().count).toBe(2);
     expect(verification.latest().count).toBe(1);
     handlers.dispose();

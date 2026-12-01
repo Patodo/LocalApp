@@ -22,7 +22,7 @@ afterAll(async () => server?.stop());
 it("keeps drafts private, requires the proposed name, installs a starter and retains the project and session", async () => {
   const store = new ProjectStore(server.dataDir),
     creations = new ApplicationCreations(server.dataDir, store);
-  const draft = creations.create("creator", "configured-model");
+  const draft = await creations.create("creator", "configured-model");
   const call = (cookie: string, suffix: string, body?: unknown) =>
     fetch(
       server.baseUrl + `/api/development/creations/${draft.projectId}${suffix}`,
@@ -41,7 +41,7 @@ it("keeps drafts private, requires the proposed name, installs a starter and ret
   expect((await call(owner, "/confirm", { name: "created-app" })).status).toBe(
     400,
   );
-  creations.propose(draft.projectId, "creator", {
+  await creations.propose(draft.projectId, "creator", {
     name: "created-app",
     description: "一个用于追踪工作项的应用",
   });
@@ -73,13 +73,7 @@ it("keeps drafts private, requires the proposed name, installs a starter and ret
   expect(
     readPageMeta(server.dataDir, "creator", "created-app")?.versions,
   ).toHaveLength(1);
-  expect(() =>
-    creations.continue(draft.projectId, "creator", "wrong-session"),
-  ).toThrow();
-  expect(
-    creations.continue(draft.projectId, "creator", draft.sessionId),
-  ).toContain("一个用于追踪工作项的应用");
-  expect(() =>
-    creations.continue(draft.projectId, "creator", draft.sessionId),
-  ).toThrow();
+  await expect(creations.continue(draft.projectId, "creator", "wrong-session")).rejects.toThrow();
+  await expect(creations.continue(draft.projectId, "creator", draft.sessionId)).resolves.toContain("一个用于追踪工作项的应用");
+  await expect(creations.continue(draft.projectId, "creator", draft.sessionId)).rejects.toThrow();
 }, 30000);
