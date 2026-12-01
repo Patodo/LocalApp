@@ -1,12 +1,16 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { PLATFORM_CAPABILITIES } from "./platform-capabilities.cjs";
 import { CURRENT_PLATFORM_VERSION } from "./platform-version.cjs";
+type MaybePromise<T> = T | Promise<T>;
+type PlatformUser = { id: string; name: string; displayName: string | null; avatarUrl: string | null; role: string };
+type PlatformGroup = { id: string; name: string; description: string | null };
+
 export interface PlatformDataHost {
-  allow(request: FastifyRequest): boolean;
-  users(): unknown[];
-  user(id: string): { id: string; name: string; displayName: string | null; avatarUrl: string | null; role: string } | null;
-  groups(): { id: string; name: string; description: string | null; memberCount: number }[];
-  group(id: string): { id: string; name: string; description: string | null } | null;
+  allow(request: FastifyRequest): MaybePromise<boolean>;
+  users(): MaybePromise<unknown[]>;
+  user(id: string): MaybePromise<PlatformUser | null>;
+  groups(): MaybePromise<Array<PlatformGroup & { memberCount: number }>>;
+  group(id: string): MaybePromise<PlatformGroup | null>;
 }
 
 const PLATFORM_ROLES = [
@@ -21,16 +25,16 @@ export async function registerPlatformData(app: FastifyInstance, host: PlatformD
   }));
 
   app.get("/api/platform/users", async (req, reply) => {
-    if (!requirePlatformAccess(req, reply, host)) return;
+    if (!await requirePlatformAccess(req, reply, host)) return;
     return {
     success: true,
-    data: host.users(),
+    data: await host.users(),
     };
   });
 
   app.get<{ Params: { id: string } }>("/api/platform/users/:id", async (req, reply) => {
-    if (!requirePlatformAccess(req, reply, host)) return;
-    const user = host.user(req.params.id);
+    if (!await requirePlatformAccess(req, reply, host)) return;
+    const user = await host.user(req.params.id);
     if (!user) return reply.status(404).send({ success: false, error: "User not found" });
     return {
       success: true,
@@ -45,10 +49,10 @@ export async function registerPlatformData(app: FastifyInstance, host: PlatformD
   });
 
   app.get("/api/platform/groups", async (req, reply) => {
-    if (!requirePlatformAccess(req, reply, host)) return;
+    if (!await requirePlatformAccess(req, reply, host)) return;
     return {
       success: true,
-      data: host.groups().map((group) => ({
+      data: (await host.groups()).map((group) => ({
         id: group.id,
         name: group.name,
         description: group.description,
@@ -58,8 +62,8 @@ export async function registerPlatformData(app: FastifyInstance, host: PlatformD
   });
 
   app.get<{ Params: { id: string } }>("/api/platform/groups/:id", async (req, reply) => {
-    if (!requirePlatformAccess(req, reply, host)) return;
-    const group = host.group(req.params.id);
+    if (!await requirePlatformAccess(req, reply, host)) return;
+    const group = await host.group(req.params.id);
     if (!group) return reply.status(404).send({ success: false, error: "Group not found" });
     return {
       success: true,
@@ -72,7 +76,7 @@ export async function registerPlatformData(app: FastifyInstance, host: PlatformD
   });
 
   app.get("/api/platform/roles", async (req, reply) => {
-    if (!requirePlatformAccess(req, reply, host)) return;
+    if (!await requirePlatformAccess(req, reply, host)) return;
     return {
       success: true,
       data: PLATFORM_ROLES,
@@ -80,7 +84,7 @@ export async function registerPlatformData(app: FastifyInstance, host: PlatformD
   });
 
   app.get("/api/platform/version", async (req, reply) => {
-    if (!requirePlatformAccess(req, reply, host)) return;
+    if (!await requirePlatformAccess(req, reply, host)) return;
     return {
       success: true,
       data: {
@@ -96,13 +100,13 @@ export async function registerPlatformData(app: FastifyInstance, host: PlatformD
         error: "Platform data is read-only",
       });
     }
-    if (!requirePlatformAccess(req, reply, host)) return;
+    if (!await requirePlatformAccess(req, reply, host)) return;
     return reply.status(404).send({ success: false, error: "Platform data not found" });
   });
 }
 
-function requirePlatformAccess(req: FastifyRequest, reply: FastifyReply, host: PlatformDataHost): boolean {
-  if (host.allow(req)) return true;
+async function requirePlatformAccess(req: FastifyRequest, reply: FastifyReply, host: PlatformDataHost): Promise<boolean> {
+  if (await host.allow(req)) return true;
   reply.status(401).send({ success: false, error: "Authentication required" });
   return false;
 }

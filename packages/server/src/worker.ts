@@ -1,6 +1,5 @@
 import { buildServer } from "./server.js";
 import { SetupTokenStore } from "./lib/setup-token-store.js";
-import { listUsers } from "./lib/meta-sqlite.js";
 
 export interface WorkerReadyMessage {
   type: "ready";
@@ -48,7 +47,7 @@ export async function runWorker(): Promise<void> {
     },
   });
   if (startedFromPendingConfiguration) delete process.env.LOCALAPP_USE_PENDING_CONFIG;
-  const setupRequired = listUsers(1, 1).total === 0;
+  const setupRequired = await app.isSetupRequired();
   const listenHost = setupRequired ? "127.0.0.1" : app.config.listenHost;
   await app.listen({ host: listenHost, port: app.config.listenPort });
   const address = app.addresses()[0];

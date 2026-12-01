@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { checkAccess } from "./access-control.cjs";
+import { checkAccessAsync } from "./access-control.cjs";
 import { execQuerySqlWithBudget, execRawSql, getConnection, getDbPath, runDbTransaction, withDbQueue } from "./app-db.cjs";
 import {
   LocalAppRuntimeError,
@@ -10,6 +10,7 @@ import {
 } from "./runtime-errors.cjs";
 import type { AccessLevel } from "./models.cjs";
 import { PLATFORM_CAPABILITIES } from "./platform-capabilities.cjs";
+import { rewriteNamedParameters } from "./named-sql-parameters.cjs";
 
 export const BACKEND_RESOURCE_SCHEMA_URL = "https://localapp.dev/schemas/backend/resource-schema.schema.json";
 export const BACKEND_QUERIES_SCHEMA_URL = "https://localapp.dev/schemas/backend/queries.schema.json";
@@ -110,6 +111,7 @@ export interface ExecuteNamedSqlOptions {
   dbPath: string;
   body: unknown;
   context: NamedSqlExecutionContext;
+  postgres?: NamedSqlPostgresExecutor;
   queue?: {
     bypass?: boolean;
     timeoutMs?: number;
@@ -126,6 +128,7 @@ export interface NamedSqlResultBudget {
 export interface ExecuteNamedSqlTransactionOptions {
   dbPath: string;
   context: NamedSqlExecutionContext;
+  postgres?: NamedSqlPostgresExecutor;
   body?: unknown;
   mutations?: Array<{
     name: string;
@@ -135,6 +138,20 @@ export interface ExecuteNamedSqlTransactionOptions {
     timeoutMs?: number;
   };
   onQueueWait?: (info: { dbPath: string; waitMs: number }) => void;
+}
+
+export interface NamedSqlPostgresExecutor {
+  transaction<T>(
+    context: NamedSqlExecutionContext,
+    execute: (transaction: NamedSqlPostgresTransaction) => Promise<T>,
+  ): Promise<T>;
+}
+
+export interface NamedSqlPostgresTransaction {
+  authorizeMutation?(name: string, params: Readonly<Record<string, unknown>>): void;
+  sqlFor?(kind: "query" | "mutation", name: string, sql: string): string;
+  query(sql: string, params: unknown[], budget: NamedSqlResultBudget): Promise<{ columns?: string[]; rows: Record<string, unknown>[] }>;
+  mutate(sql: string, params: unknown[]): Promise<{ changes?: number; lastInsertRowId?: number }>;
 }
 
 export interface ValidateBackendContractOptions {
@@ -317,6 +334,10 @@ export async function executeNamedSql(
   contract: BackendContract,
   options: ExecuteNamedSqlOptions,
 ): Promise<NamedSqlExecutionResult> {
+  if (options.postgres) {
+    return options.postgres.transaction(options.context, (transaction) =>
+      executeNamedSqlUnsafe(contract, options, options.dbPath, transaction));
+  }
   const dbFile = resolveDbFile(options.dbPath);
   const execute = async () => executeNamedSqlUnsafe(contract, options, dbFile);
   if (options.queue?.bypass) return execute();
@@ -330,9 +351,9 @@ export async function executeNamedSqlTransaction(
   contract: BackendContract,
   options: ExecuteNamedSqlTransactionOptions,
 ): Promise<NamedSqlExecutionResult[]> {
-  const dbFile = resolveDbFile(options.dbPath);
+  const dbFile = options.postgres ? options.dbPath : resolveDbFile(options.dbPath);
   const mutations = normalizeNamedSqlTransactionRequest(options.body, options.mutations);
-  return runDbTransaction(dbFile, async () => {
+  const execute = async (transaction?: NamedSqlPostgresTransaction) => {
     const results: NamedSqlExecutionResult[] = [];
     for (const mutation of mutations) {
       results.push(await executeNamedSqlUnsafe(contract, {
@@ -342,10 +363,12 @@ export async function executeNamedSqlTransaction(
         body: resolveTransactionResultRefs(mutation.body, results),
         context: options.context,
         queue: { bypass: true },
-      }, dbFile));
+      }, dbFile, transaction));
     }
     return results;
-  }, {
+  };
+  if (options.postgres) return options.postgres.transaction(options.context, execute);
+  return runDbTransaction(dbFile, () => execute(), {
     timeoutMs: options.queue?.timeoutMs,
     onWait: options.onQueueWait,
   });
@@ -416,16 +439,38 @@ async function executeNamedSqlUnsafe(
   contract: BackendContract,
   options: ExecuteNamedSqlOptions,
   dbFile: string,
+  postgres?: NamedSqlPostgresTransaction,
 ): Promise<NamedSqlExecutionResult> {
   let entry: BackendNamedSql;
   try {
     entry = resolveNamedSql(contract, options.kind, options.name);
-    if (!checkAccess(entry.access ?? "authenticated", options.context.visitorId, options.context.ownerId, entry.acl)) {
+    if (!await checkAccessAsync(entry.access ?? "authenticated", options.context.visitorId, options.context.ownerId, entry.acl)) {
       throw new Error("Access denied");
     }
     const request = normalizeNamedSqlRequest(options.body);
     const params = validateRequestParams(options.name, entry, request.params);
-    const bound = bindSqlParams(entry.sql, params, options.context);
+    const sql = postgres?.sqlFor?.(options.kind, options.name, entry.sql) ?? entry.sql;
+    const bound = bindSqlParams(sql, params, options.context, postgres ? "postgres" : "sqlite");
+    if (postgres) {
+      if (sql !== entry.sql) {
+        assertSqlSafety(options.name, sql, options.kind);
+        const originalParams = extractSqlParams(entry.sql);
+        const replacementParams = extractSqlParams(sql);
+        if (originalParams.size !== replacementParams.size ||
+            [...originalParams].some(name => !replacementParams.has(name))) {
+          throw new Error("PostgreSQL Named SQL translation changed the request parameters");
+        }
+      }
+      validateSqlReferences(contract, options.name, { ...entry, sql });
+      if (options.kind === "query") {
+        return await postgres.query(bound.sql, bound.params, effectiveNamedSqlResultBudget(entry, options.resultBudget));
+      }
+      if (!/^(?:INSERT|UPDATE|DELETE)\b/i.test(stripLeadingSqlComments(sql).trimStart())) {
+        throw new Error("PostgreSQL Named SQL mutations must start with INSERT, UPDATE, or DELETE");
+      }
+      postgres.authorizeMutation?.(options.name, params);
+      return await postgres.mutate(bound.sql, bound.params);
+    }
     await getConnection(dbFile);
     validateSqlReferences(contract, options.name, entry, { dbPath: dbFile });
     if (options.kind === "query") {
@@ -1126,6 +1171,7 @@ function bindSqlParams(
   sql: string,
   requestParams: Record<string, unknown>,
   context: NamedSqlExecutionContext,
+  dialect: "postgres" | "sqlite",
 ): { sql: string; params: unknown[] } {
   const systemParams: Record<string, unknown> = {
     currentUserId: context.visitorId,
@@ -1133,10 +1179,10 @@ function bindSqlParams(
     now: context.now.toISOString(),
   };
   const values: unknown[] = [];
-  const preparedSql = sql.replace(/:([A-Za-z_][A-Za-z0-9_]*)/g, (_full, paramName: string) => {
+  const preparedSql = rewriteNamedParameters(sql, (paramName) => {
     const value = SYSTEM_PARAM_NAMES.has(paramName) ? systemParams[paramName] : requestParams[paramName];
     values.push(value === undefined ? null : value);
-    return "?";
+    return dialect === "postgres" ? `$${values.length}` : "?";
   });
   return { sql: preparedSql, params: values };
 }
@@ -1242,7 +1288,7 @@ function extractSqlTableNames(sql: string): string[] {
   const patterns = [
     /\bFROM\s+([A-Za-z_][A-Za-z0-9_]*)/gi,
     /\bJOIN\s+([A-Za-z_][A-Za-z0-9_]*)/gi,
-    /\bUPDATE\s+([A-Za-z_][A-Za-z0-9_]*)/gi,
+    /\bUPDATE\s+(?!SET\b)([A-Za-z_][A-Za-z0-9_]*)/gi,
     /\bINSERT\s+INTO\s+([A-Za-z_][A-Za-z0-9_]*)/gi,
     /\bDELETE\s+FROM\s+([A-Za-z_][A-Za-z0-9_]*)/gi,
   ];
@@ -1379,11 +1425,10 @@ function isSqlKeyword(value: string): boolean {
 
 function extractSqlParams(sql: string): Set<string> {
   const names = new Set<string>();
-  const regex = /:([A-Za-z_][A-Za-z0-9_]*)/g;
-  let match: RegExpExecArray | null;
-  while ((match = regex.exec(sql)) !== null) {
-    names.add(match[1]);
-  }
+  rewriteNamedParameters(sql, (name) => {
+    names.add(name);
+    return "";
+  });
   return names;
 }
 

@@ -19,11 +19,39 @@ export interface CreateTaskInput {
   processIdentity?: string | null;
 }
 
+export interface TaskMetadata {
+  create(input: CreateTaskInput): Promise<TaskRecord>;
+  get(id: string): Promise<TaskRecord | null>;
+  list(requestedBy: string): Promise<TaskRecord[]>;
+  outputPath(id: string): Promise<string | null>;
+  setPid(id: string, pid: number, processIdentity: string): Promise<TaskRecord>;
+  finish(id: string, status: Exclude<TaskStatus,"running">, input?: { exitCode?: number | null; error?: string | null }): Promise<TaskRecord>;
+  listRunning(): Promise<TaskRecord[]>;
+}
+
 export class TaskStore {
-  constructor(private readonly persistence: DevelopmentPersistence) {
-    initializeExecutionSchema(persistence.database());
-    persistence.flush();
+  constructor(private readonly persistence: DevelopmentPersistence, private readonly metadata?: TaskMetadata) {
+    if (!metadata) {
+      initializeExecutionSchema(persistence.database());
+      persistence.flush();
+    }
   }
+  async createAsync(input: CreateTaskInput) { return this.metadata ? this.metadata.create(input) : this.create(input); }
+  async getAsync(id: string) { return this.metadata ? this.metadata.get(id) : this.get(id); }
+  async listAsync(user: string) { return this.metadata ? this.metadata.list(user) : this.list(user); }
+  async listRunningAsync() { return this.metadata ? this.metadata.listRunning() : this.listRunning(); }
+  async outputPathAsync(id: string) { return this.metadata ? this.metadata.outputPath(id) : this.outputPath(id); }
+  async setPidAsync(id: string, pid: number, identity: string) {
+    return this.metadata ? this.metadata.setPid(id,pid,identity) : this.setPid(id,pid,identity);
+  }
+  async finishAsync(id: string, status: Exclude<TaskStatus,"running">, input?: { exitCode?: number | null; error?: string | null }) {
+    return this.metadata ? this.metadata.finish(id,status,input) : this.finish(id,status,input);
+  }
+  async getOwnedAsync(id: string, requester: string) {
+    const task = await this.getAsync(id);
+    return task?.requestedBy === requester ? task : null;
+  }
+
   create(input: CreateTaskInput): TaskRecord {
     const id = input.id ?? randomUUID();
     const now = new Date().toISOString();
@@ -104,7 +132,7 @@ export class TaskStore {
   }
 }
 
-function taskFromRow(row: Record<string, unknown>): TaskRecord {
+export function taskFromRow(row: Record<string, unknown>): TaskRecord {
   let args: string[] = [];
   try {
     const parsed = JSON.parse(String(row.args_json));

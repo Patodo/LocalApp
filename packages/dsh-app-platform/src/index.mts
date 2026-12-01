@@ -4,7 +4,7 @@ import { createSavedRepliesStore } from "./saved-replies-store.cjs";
 import { registerApplicationEntry } from "./application-entry-routes.cjs";
 import { applyPlatformMigrationsToAllApps } from "./platform-migrations.cjs";
 import { registerVerification } from "./verification-routes.cjs";
-import { VerificationSessionStore } from "./verification-sessions.cjs";
+import { VerificationSessionStore, type VerificationPostgresStore } from "./verification-sessions.cjs";
 import { registerDeviceNotifications, parseDeviceNotificationJson } from "./device-notifications-routes.cjs";
 import { DeviceNotificationSourceStore } from "./device-notification-source-store.cjs";
 import { registerWebSocket as registerWebSocketHandler, type WebSocketRoutesHost } from "./ws-routes.cjs";
@@ -26,7 +26,6 @@ import { SyncJobStore, type SyncJobPersistence } from "./sync-job-store.cjs";
 import { SyncSessionStore } from "./sync-session-store.cjs";
 import { registerAdministratorApplications } from "./admin-applications-routes.cjs";
 import { createUserApplicationManagement } from "./user-applications.cjs";
-import type { AnalyticsStore } from "./analytics.cjs";
 import type { RequestLogger } from "./request-logger.cjs";
 import type { NotificationServices } from "./notification-services.cjs";
 import { registerApplicationInbox } from "./inbox-routes.cjs";
@@ -79,11 +78,13 @@ export interface ApplicationRecord {
 /** Persistence and group membership are supplied by the unified Server. */
 export interface ApplicationStore {
   requestLogger?: RequestLogger;
-  analytics?: AnalyticsStore;
+  analytics?: { cleanOldLogs(days?: number): void | Promise<void> };
   notificationServices?: NotificationServices;
   owner(nameOrId: string): { id: string; name: string } | undefined;
+  ownerAsync?(nameOrId: string): Promise<{ id: string; name: string } | undefined>;
   application(ownerId: string, name: string): ApplicationRecord | undefined;
   canAccess(access: unknown, userId: string, ownerId: string): boolean;
+  canAccessAsync?(access: unknown, userId: string, ownerId: string): Promise<boolean>;
 }
 
 export class ApplicationPlatform extends Service {
@@ -104,7 +105,7 @@ export class ApplicationPlatform extends Service {
   async initializeStorage(host: {
     config: contentStorage.ContentStorageConfig;
     migrationsDir: string;
-    hasAccounts(): boolean;
+    hasAccounts(): boolean | Promise<boolean>;
     logger?: Pick<Console, "warn">;
   }) {
     this.assertActive();
@@ -114,7 +115,7 @@ export class ApplicationPlatform extends Service {
       path.dirname(dbPath), database.isCurrentDbQueueOwner(dbPath)));
     await contentStorage.initContentStorage(host.config);
     this.assertActive();
-    if (host.hasAccounts()) await applyPlatformMigrationsToAllApps({
+    if (await host.hasAccounts()) await applyPlatformMigrationsToAllApps({
       dataDir: host.config.dataDir, migrationsDir: host.migrationsDir, logger: host.logger,
     });
     this.assertActive();
@@ -138,7 +139,7 @@ export class ApplicationPlatform extends Service {
     app.addHook("onListen", async () => {
       if (!this.active) return;
       this.store.requestLogger?.startRequestLogger();
-      this.store.analytics?.cleanOldLogs();
+      await this.store.analytics?.cleanOldLogs();
     });
   }
   registerSynchronizationRoutes(app: FastifyInstance, host: {
@@ -266,9 +267,9 @@ export class ApplicationPlatform extends Service {
     this.ctx.effect(() => () => host.connections.closeAll());
     await registerWebSocketHandler(app, host);
   }
-  verification(dataDir: string): VerificationSessionStore {
+  verification(dataDir: string, postgres?: VerificationPostgresStore): VerificationSessionStore {
     this.assertActive();
-    const store = new VerificationSessionStore(dataDir);
+    const store = new VerificationSessionStore(dataDir, postgres);
     store.initialize();
     const timer = setInterval(guardTimerCallback("verification session cleanup", () => store.cleanupExpired()), 30_000);
     timer.unref();
@@ -317,7 +318,7 @@ export class ApplicationPlatform extends Service {
   }
   readonly createUserApplicationManagement = createUserApplicationManagement;
   get requestLogger(): RequestLogger | undefined { return this.store.requestLogger; }
-  get analytics(): AnalyticsStore | undefined { return this.store.analytics; }
+  get analytics(): ApplicationStore["analytics"] { return this.store.analytics; }
   get notificationServices(): NotificationServices | undefined { return this.store.notificationServices; }
   readonly database = database;
   readonly backend = backend;
@@ -391,16 +392,40 @@ export class ApplicationPlatform extends Service {
   }
 
   resolveAgentApp(userId: string, appId?: string): { id: string; capabilities: AgentCapability[] } {
-    this.assertActive();
-    if (!appId || appId === "platform") return { id: "platform", capabilities: [] };
-    if (!/^[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+$/.test(appId)) throw new Error("Invalid application identity");
-    const [ownerName, name] = appId.split("/");
-    const owner = this.store.owner(ownerName);
+    const { name, ownerIdentity } = this.parseAgentApplication(appId);
+    if (!name || !ownerIdentity) return { id: "platform", capabilities: [] };
+    const owner = this.store.owner(ownerIdentity);
     const record = owner && this.store.application(owner.id, name);
     if (!owner || !record || record.offline || !this.store.canAccess(record.access, userId, record.ownerId)) throw new Error("Application is unavailable");
+    return this.agentApplicationResult(owner.name, name, record);
+  }
+
+  async resolveAgentAppAsync(userId: string, appId?: string): Promise<{ id: string; capabilities: AgentCapability[] }> {
+    const { name, ownerIdentity } = this.parseAgentApplication(appId);
+    if (!name || !ownerIdentity) return { id: "platform", capabilities: [] };
+    const owner = this.store.ownerAsync ? await this.store.ownerAsync(ownerIdentity) : this.store.owner(ownerIdentity);
+    const record = owner && this.store.application(owner.id, name);
+    if (!owner || !record || record.offline) throw new Error("Application is unavailable");
+    const allowed = this.store.canAccessAsync
+      ? await this.store.canAccessAsync(record.access, userId, record.ownerId)
+      : this.store.canAccess(record.access, userId, record.ownerId);
+    this.assertActive();
+    if (!allowed) throw new Error("Application is unavailable");
+    return this.agentApplicationResult(owner.name, name, record);
+  }
+
+  private parseAgentApplication(appId?: string) {
+    this.assertActive();
+    if (!appId || appId === "platform") return {};
+    if (!/^[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+$/.test(appId)) throw new Error("Invalid application identity");
+    const [ownerIdentity, name] = appId.split("/");
+    return { ownerIdentity, name };
+  }
+
+  private agentApplicationResult(ownerName: string, name: string, record: ApplicationRecord) {
     const capabilities = record.capabilities;
     if (capabilities !== undefined && (!Array.isArray(capabilities) || capabilities.some(value => !AGENT_CAPABILITIES.includes(value)))) throw new Error("Invalid application Agent capabilities");
-    return { id: `${owner.name}/${name}`, capabilities: [...(capabilities ?? [])] as AgentCapability[] };
+    return { id: `${ownerName}/${name}`, capabilities: [...(capabilities ?? [])] as AgentCapability[] };
   }
 }
 

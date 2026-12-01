@@ -30,6 +30,11 @@ export interface SyncJobRecord {
   completedAt: string | null;
 }
 
+export type SyncJobs = {
+  [K in keyof SyncJobStore]: (...args: Parameters<SyncJobStore[K]>) =>
+    ReturnType<SyncJobStore[K]> | Promise<ReturnType<SyncJobStore[K]>>;
+};
+
 const TERMINAL = new Set<SyncJobStatus>(["completed", "rolled-back", "failed", "recovery-required"]);
 
 export class SyncJobStore {
@@ -50,7 +55,7 @@ export class SyncJobStore {
   get(id: string): SyncJobRecord | null {
     const statement = this.persistence.database().prepare("SELECT * FROM sync_jobs WHERE id = ?");
     statement.bind([id]);
-    const value = statement.step() ? fromRow(statement.getAsObject()) : null;
+    const value = statement.step() ? syncJobFromRow(statement.getAsObject()) : null;
     statement.free();
     return value;
   }
@@ -64,7 +69,7 @@ export class SyncJobStore {
     const statement = this.persistence.database().prepare("SELECT * FROM sync_jobs WHERE owner_id = ? ORDER BY created_at DESC, id DESC");
     statement.bind([ownerId]);
     const jobs: SyncJobRecord[] = [];
-    while (statement.step()) jobs.push(fromRow(statement.getAsObject()));
+    while (statement.step()) jobs.push(syncJobFromRow(statement.getAsObject()));
     statement.free();
     return jobs;
   }
@@ -126,7 +131,7 @@ function required(value: SyncJobRecord | null): SyncJobRecord {
   return value;
 }
 
-function fromRow(row: Record<string, unknown>): SyncJobRecord {
+export function syncJobFromRow(row: Record<string, unknown>): SyncJobRecord {
   let history: SyncJobHistoryEntry[] = [];
   try { history = JSON.parse(String(row.history_json)) as SyncJobHistoryEntry[]; } catch { /* retained corrupt history stays readable */ }
   return {

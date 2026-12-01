@@ -268,25 +268,7 @@ export class DeviceNotificationSourceStore {
       SELECT id, state, result FROM device_notification_test_commands
       WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT 1
     `, [ownerUserId])[0]?.values[0];
-    const permission = String(state.native_permission);
-    if (!NOTIFICATION_PERMISSIONS.has(permission) || !validStoredVersion(state.daemon_version) || !validStoredVersion(state.adapter_version)
-      || !validStoredDate(state.native_updated_at) || !Number.isSafeInteger(Number(state.generation)) || Number(state.generation) < 0) {
-      throw new Error("DEVICE_NOTIFICATION_STATE_CORRUPT");
-    }
-    if (last && (!NOTIFICATION_TEST_STATES.has(String(last[1])) || (last[2] !== null && !NOTIFICATION_TEST_RESULTS.has(String(last[2]))))) {
-      throw new Error("DEVICE_NOTIFICATION_STATE_CORRUPT");
-    }
-    return {
-      generation: Number(state.generation),
-      settings: displaySettings(state),
-      native: {
-        permission: permission as DeviceNotificationPermissionState,
-        daemonVersion: state.daemon_version == null ? null : String(state.daemon_version),
-        adapterVersion: state.adapter_version == null ? null : String(state.adapter_version),
-        updatedAt: state.native_updated_at == null ? null : String(state.native_updated_at),
-      },
-      lastTest: last ? { id: String(last[0]), state: String(last[1]), result: last[2] == null ? null : String(last[2]) } : null,
-    };
+    return serializeDeviceNotificationControlState(state, last);
   }
 
   updateDisplaySettings(input: { ownerUserId: string; expectedGeneration: number; settings: DeviceNotificationDisplaySettings }) {
@@ -383,86 +365,11 @@ export class DeviceNotificationSourceStore {
   }
 
   private publicSource(row: SourceRow): DeviceNotificationPublicSource {
-    const capability = this.capability(row);
-    return {
-      id: row.id,
-      kind: row.kind,
-      ...(row.kind === "peer" && row.peerId !== null ? { peerId: row.peerId } : {}),
-      sourceLabel: row.sourceLabel,
-      accountLabel: row.accountLabel,
-      desiredEnabled: row.desiredEnabled,
-      capability,
-      connectionState: row.statusState,
-      cursor: row.statusCursor,
-      lastEventAt: row.statusLastEventAt,
-      error: row.statusErrorCode && row.statusErrorMessage
-        ? { code: bounded(row.statusErrorCode, 64), message: bounded(row.statusErrorMessage, 240) }
-        : null,
-      createdAt: row.createdAt,
-      updatedAt: row.updatedAt,
-    };
+    return publicNotificationSource(row, this.secretBox, row.peerId ? this.persistence.peer(row.peerId) : null);
   }
 
   private internalSource(row: SourceRow): DeviceNotificationInternalSource {
-    const base = {
-      id: row.id,
-      kind: row.kind,
-      generation: row.configGeneration,
-      sourceOrigin: row.sourceOrigin,
-      targetUserId: row.targetUserId,
-      accountLabel: row.accountLabel,
-      sourceLabel: row.sourceLabel,
-    };
-    if (!row.desiredEnabled) return { ...base, enabled: false, capability: this.capability(row) };
-    try {
-      if (row.kind === "local") {
-        if (!row.encryptedCredential || !row.revocationKey) throw new Error("invalid local source");
-        return {
-          ...base,
-          enabled: true,
-          capability: { available: true, reason: null },
-          credential: this.secretBox.open(row.encryptedCredential, localCredentialAad(row.id)),
-        };
-      }
-      const peer = row.peerId ? this.persistence.peer(row.peerId) : null;
-      if (!isVerifiedPeer(peer) || peer.connectionVersion !== row.peerConnectionVersion || peer.verifiedUserId !== row.targetUserId) {
-        return { ...base, enabled: false, capability: { available: false, reason: "PEER_CONFIGURATION_CHANGED" } };
-      }
-      return {
-        ...base,
-        sourceOrigin: peer.baseUrl,
-        enabled: true,
-        capability: { available: true, reason: null },
-        credential: this.secretBox.open(peer.credential, peer.id),
-      };
-    } catch {
-      return {
-        ...base,
-        enabled: false,
-        capability: { available: false, reason: row.kind === "local" ? "SOURCE_CREDENTIAL_INVALID" : "PEER_CREDENTIAL_INVALID" },
-      };
-    }
-  }
-
-  private capability(row: SourceRow): { available: boolean; reason: string | null } {
-    if (row.statusErrorCode === "PEER_CONFIGURATION_CHANGED" || row.statusErrorCode === "PEER_DELETED") {
-      return { available: false, reason: row.statusErrorCode };
-    }
-    if (row.kind === "peer" && row.desiredEnabled) {
-      const peer = row.peerId ? this.persistence.peer(row.peerId) : null;
-      if (!isVerifiedPeer(peer) || peer.connectionVersion !== row.peerConnectionVersion || peer.verifiedUserId !== row.targetUserId) {
-        return { available: false, reason: "PEER_CONFIGURATION_CHANGED" };
-      }
-    }
-    if (row.kind === "local" && row.desiredEnabled) {
-      try {
-        if (!row.encryptedCredential || !row.revocationKey) throw new Error("invalid local source");
-        this.secretBox.open(row.encryptedCredential, localCredentialAad(row.id));
-      } catch {
-        return { available: false, reason: "SOURCE_CREDENTIAL_INVALID" };
-      }
-    }
-    return { available: true, reason: null };
+    return internalNotificationSource(row, this.secretBox, row.peerId ? this.persistence.peer(row.peerId) : null);
   }
 
   private requiredRow(id: string): SourceRow {
@@ -490,11 +397,95 @@ function incrementGeneration(database: SqlJsDatabase): number {
   return Number(database.exec("SELECT generation FROM device_notification_state WHERE singleton = 1")[0]?.values[0]?.[0]);
 }
 
-function isVerifiedPeer(peer: PeerRow | null): peer is PeerRow & { verifiedUserId: string; verifiedUserName: string; verifiedAt: string } {
+export type NotificationPeer = Pick<PeerRow, "id" | "name" | "baseUrl" | "credential" | "connectionVersion"
+  | "verifiedUserId" | "verifiedUserName" | "verifiedUserDisplayName" | "verifiedAt">;
+
+export function publicNotificationSource(row: SourceRow, secretBox: DeviceNotificationSecrets, peer: NotificationPeer | null): DeviceNotificationPublicSource {
+  const availability = capability(row, secretBox, peer);
+  return {
+    id: row.id,
+    kind: row.kind,
+    ...(row.kind === "peer" && row.peerId !== null ? { peerId: row.peerId } : {}),
+    sourceLabel: row.sourceLabel,
+    accountLabel: row.accountLabel,
+    desiredEnabled: row.desiredEnabled,
+    capability: availability,
+    connectionState: row.statusState,
+    cursor: row.statusCursor,
+    lastEventAt: row.statusLastEventAt,
+    error: row.statusErrorCode && row.statusErrorMessage
+      ? { code: bounded(row.statusErrorCode, 64), message: bounded(row.statusErrorMessage, 240) }
+      : null,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+export function internalNotificationSource(row: SourceRow, secretBox: DeviceNotificationSecrets, peer: NotificationPeer | null): DeviceNotificationInternalSource {
+  const base = {
+    id: row.id,
+    kind: row.kind,
+    generation: row.configGeneration,
+    sourceOrigin: row.sourceOrigin,
+    targetUserId: row.targetUserId,
+    accountLabel: row.accountLabel,
+    sourceLabel: row.sourceLabel,
+  };
+  if (!row.desiredEnabled) return { ...base, enabled: false, capability: capability(row, secretBox, peer) };
+  try {
+    if (row.kind === "local") {
+      if (!row.encryptedCredential || !row.revocationKey) throw new Error("invalid local source");
+      return {
+        ...base,
+        enabled: true,
+        capability: { available: true, reason: null },
+        credential: secretBox.open(row.encryptedCredential, localCredentialAad(row.id)),
+      };
+    }
+    if (!isVerifiedPeer(peer) || peer.connectionVersion !== row.peerConnectionVersion || peer.verifiedUserId !== row.targetUserId) {
+      return { ...base, enabled: false, capability: { available: false, reason: "PEER_CONFIGURATION_CHANGED" } };
+    }
+    return {
+      ...base,
+      sourceOrigin: peer.baseUrl,
+      enabled: true,
+      capability: { available: true, reason: null },
+      credential: secretBox.open(peer.credential, peer.id),
+    };
+  } catch {
+    return {
+      ...base,
+      enabled: false,
+      capability: { available: false, reason: row.kind === "local" ? "SOURCE_CREDENTIAL_INVALID" : "PEER_CREDENTIAL_INVALID" },
+    };
+  }
+}
+
+function capability(row: SourceRow, secretBox: DeviceNotificationSecrets, peer: NotificationPeer | null): { available: boolean; reason: string | null } {
+  if (row.statusErrorCode === "PEER_CONFIGURATION_CHANGED" || row.statusErrorCode === "PEER_DELETED") {
+    return { available: false, reason: row.statusErrorCode };
+  }
+  if (row.kind === "peer" && row.desiredEnabled) {
+    if (!isVerifiedPeer(peer) || peer.connectionVersion !== row.peerConnectionVersion || peer.verifiedUserId !== row.targetUserId) {
+      return { available: false, reason: "PEER_CONFIGURATION_CHANGED" };
+    }
+  }
+  if (row.kind === "local" && row.desiredEnabled) {
+    try {
+      if (!row.encryptedCredential || !row.revocationKey) throw new Error("invalid local source");
+      secretBox.open(row.encryptedCredential, localCredentialAad(row.id));
+    } catch {
+      return { available: false, reason: "SOURCE_CREDENTIAL_INVALID" };
+    }
+  }
+  return { available: true, reason: null };
+}
+
+export function isVerifiedPeer<T extends NotificationPeer>(peer: T | null): peer is T & { verifiedUserId: string; verifiedUserName: string; verifiedAt: string } {
   return Boolean(peer?.verifiedUserId && peer.verifiedUserName && peer.verifiedAt && Number.isSafeInteger(peer.connectionVersion) && peer.connectionVersion > 0);
 }
 
-function localCredentialAad(id: string): string {
+export function localCredentialAad(id: string): string {
   return `device-notification-source:${id}:local-credential:v1`;
 }
 
@@ -508,6 +499,28 @@ function requiredNotificationState(database: SqlJsDatabase): Record<string, unkn
     if (!statement.step()) throw new Error("DEVICE_NOTIFICATION_STATE_CORRUPT");
     return statement.getAsObject();
   } finally { statement.free(); }
+}
+
+export function serializeDeviceNotificationControlState(state: Record<string, unknown>, last?: readonly unknown[]) {
+  const permission = String(state.native_permission);
+  if (!NOTIFICATION_PERMISSIONS.has(permission) || !validStoredVersion(state.daemon_version) || !validStoredVersion(state.adapter_version)
+    || !validStoredDate(state.native_updated_at) || !Number.isSafeInteger(Number(state.generation)) || Number(state.generation) < 0) {
+    throw new Error("DEVICE_NOTIFICATION_STATE_CORRUPT");
+  }
+  if (last && (!NOTIFICATION_TEST_STATES.has(String(last[1])) || (last[2] !== null && !NOTIFICATION_TEST_RESULTS.has(String(last[2]))))) {
+    throw new Error("DEVICE_NOTIFICATION_STATE_CORRUPT");
+  }
+  return {
+    generation: Number(state.generation),
+    settings: displaySettings(state),
+    native: {
+      permission: permission as DeviceNotificationPermissionState,
+      daemonVersion: state.daemon_version == null ? null : String(state.daemon_version),
+      adapterVersion: state.adapter_version == null ? null : String(state.adapter_version),
+      updatedAt: state.native_updated_at == null ? null : String(state.native_updated_at),
+    },
+    lastTest: last ? { id: String(last[0]), state: String(last[1]), result: last[2] == null ? null : String(last[2]) } : null,
+  };
 }
 
 function displaySettings(row: Record<string, unknown>): DeviceNotificationDisplaySettings {
@@ -531,7 +544,7 @@ function validStoredVersion(value: unknown): boolean { return value == null || (
 function validStoredDate(value: unknown): boolean { return value == null || (typeof value === "string" && value.length <= 32 && !Number.isNaN(Date.parse(value))); }
 function validStoredTimeZone(value: string): boolean { try { new Intl.DateTimeFormat("en-US", { timeZone: value }).format(); return true; } catch { return false; } }
 
-function sourceRow(row: Record<string, unknown>): SourceRow {
+export function sourceRow(row: Record<string, unknown>): SourceRow {
   return {
     id: String(row.id),
     ownerUserId: String(row.owner_user_id),

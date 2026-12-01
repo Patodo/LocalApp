@@ -1,8 +1,10 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
+type MaybePromise<T> = T | Promise<T>;
+
 export interface KeyRoutesHost {
-  createApiKey(userId: string): { key: string; userId: string; createdAt: string };
-  getUserRole(userId: string): string | null;
-  listApiKeysByUser(userId: string): Array<{ key: string; createdAt: string }>;
+  createApiKey(userId: string): MaybePromise<{ key: string; userId: string; createdAt: string } | null>;
+  getUserRole(userId: string): MaybePromise<string | null>;
+  listApiKeysByUser(userId: string): MaybePromise<Array<{ key: string; createdAt: string }>>;
   userId(request: FastifyRequest): string;
 }
 
@@ -22,7 +24,7 @@ export async function registerKeyRoutes(app: FastifyInstance, host: KeyRoutesHos
     if (!targetUserId) {
       return { success: false, error: "userId is required" };
     }
-    if (targetUserId !== host.userId(req) && getUserRole(host.userId(req)) !== "admin") {
+    if (targetUserId !== host.userId(req) && (await getUserRole(host.userId(req))) !== "admin") {
       return reply.status(403).send({
         success: false,
         code: "API_KEY_USER_MISMATCH",
@@ -30,12 +32,13 @@ export async function registerKeyRoutes(app: FastifyInstance, host: KeyRoutesHos
       });
     }
 
-    const record = createApiKey(targetUserId);
+    const record = await createApiKey(targetUserId);
+    if (!record) return reply.status(404).send({ success: false, error: "User not found" });
     return { success: true, data: record };
   });
 
   app.get("/api/keys", async (req) => {
-    const keys = listApiKeysByUser(host.userId(req));
+    const keys = await listApiKeysByUser(host.userId(req));
     return { success: true, data: keys };
   });
 }

@@ -2,6 +2,7 @@ import { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
 import { initMetaDb, validateApiKey, getUserRole, findUserById } from "../lib/meta-sqlite.js";
 
 import { resolveAuthSession } from "../lib/auth-sessions.js";
+import type { PostgresAuthStore } from "../lib/postgres-auth.js";
 import { resolveRequestUser as resolveIdentity, registerUserAuthentication, registerAdministratorAuthentication, registerCliVersionCheck, type RequestUserResolution } from "@localapp/dsh-multiuser/request-identity";
 export type { RequestUserResolution } from "@localapp/dsh-multiuser/request-identity";
 
@@ -29,6 +30,17 @@ export function isRequestUserAuthenticated(request: FastifyRequest, userId: stri
   return typeof token === "string" && resolveAuthSession(token)?.userId === userId;
 }
 
+export function createRequestAuthenticationCheck(postgres?: PostgresAuthStore) {
+  if (!postgres) return isRequestUserAuthenticated;
+  return async (request: FastifyRequest, userId: string): Promise<boolean> => {
+    const key = request.headers["x-api-key"];
+    if (typeof key === "string") return await postgres.validateApiKey(key) === userId;
+    const token = request.cookies?.token;
+    return typeof token === "string" && (await postgres.resolveAuthSession(token))?.userId === userId
+      && !!await postgres.findUserById(userId);
+  };
+}
+
 export function requireRequestUser(
   req: FastifyRequest,
   reply: FastifyReply,
@@ -45,20 +57,36 @@ export function requireRequestUser(
   return null;
 }
 
-export async function authPlugin(app: FastifyInstance) {
+export function createRequestUserRequirement(postgres?: PostgresAuthStore) {
+  if (!postgres) return requireRequestUser;
+  return async (req: FastifyRequest, reply: FastifyReply): Promise<string | null> => {
+    const key = req.headers["x-api-key"];
+    if (key === undefined && req.visitorId) return req.visitorId;
+    if (typeof key === "string") {
+      const id = await postgres.validateApiKey(key);
+      if (id) return id;
+    }
+    reply.status(401).send({ success: false, error: key === undefined ? "Authentication required" : "Invalid API key" });
+    return null;
+  };
+}
+
+export async function authPlugin(app: FastifyInstance, postgres?: PostgresAuthStore) {
   const config = app.config;
-  await initMetaDb(config.dataDir);
+  if (!postgres) await initMetaDb(config.dataDir);
 
   registerUserAuthentication(app, {
-    validateApiKey: validateExistingAccountKey, getUserRole,
+    validateApiKey: postgres?.validateApiKey.bind(postgres) ?? validateExistingAccountKey,
+    getUserRole: postgres ? async id => (await postgres.findUserById(id))?.role : getUserRole,
     visitorId: request => request.visitorId,
     setUserId: (request, userId) => { request.userId = userId; },
   });
 }
 
-export async function adminAuth(app: FastifyInstance) {
+export async function adminAuth(app: FastifyInstance, postgres?: PostgresAuthStore) {
   registerAdministratorAuthentication(app, {
-    validateApiKey: validateExistingAccountKey, getUserRole,
+    validateApiKey: postgres?.validateApiKey.bind(postgres) ?? validateExistingAccountKey,
+    getUserRole: postgres ? async id => (await postgres.findUserById(id))?.role : getUserRole,
     visitorId: request => request.visitorId,
     setUserId: (request, userId) => { request.userId = userId; },
   });

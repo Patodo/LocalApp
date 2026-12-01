@@ -2,7 +2,10 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
 import type { SubscriptionStore, SubscriptionLevel } from "@localapp/dsh-device-services/subscriptions";
 export interface SubscriptionRoutesHost {
   userId(request: FastifyRequest): string | null;
-  store: Pick<SubscriptionStore, "upsertSubscription" | "deleteSubscription" | "listSubscriptionsByUser" | "getSubscriptionStatus">;
+  store: {
+    [K in "upsertSubscription" | "deleteSubscription" | "listSubscriptionsByUser" | "getSubscriptionStatus"]:
+      (...args: Parameters<SubscriptionStore[K]>) => ReturnType<SubscriptionStore[K]> | Promise<ReturnType<SubscriptionStore[K]>>;
+  };
 }
 
 const ALLOWED_LEVELS = new Set(["all", "important", "muted"]);
@@ -45,8 +48,8 @@ export async function registerApplicationSubscriptions(app: FastifyInstance, hos
       return reply.status(400).send({ success: false, error: validation.error });
     }
 
-    const existed = host.store.getSubscriptionStatus(userId, validation.app_owner, validation.app_name);
-    host.store.upsertSubscription(userId, validation.app_owner, validation.app_name, validation.level);
+    const existed = await host.store.getSubscriptionStatus(userId, validation.app_owner, validation.app_name);
+    await host.store.upsertSubscription(userId, validation.app_owner, validation.app_name, validation.level);
 
     return reply.status(existed ? 200 : 201).send({
       success: true,
@@ -66,7 +69,7 @@ export async function registerApplicationSubscriptions(app: FastifyInstance, hos
       if (!userId) return;
 
       const { owner, name } = req.params;
-      host.store.deleteSubscription(userId, owner, name);
+      await host.store.deleteSubscription(userId, owner, name);
       return { success: true, data: { unsubscribed: true } };
     },
   );
@@ -76,7 +79,7 @@ export async function registerApplicationSubscriptions(app: FastifyInstance, hos
     const userId = requireAuth(req, reply, host);
     if (!userId) return;
 
-    const subs = host.store.listSubscriptionsByUser(userId);
+    const subs = await host.store.listSubscriptionsByUser(userId);
     return { success: true, data: subs };
   });
 
@@ -88,7 +91,7 @@ export async function registerApplicationSubscriptions(app: FastifyInstance, hos
       if (!userId) return;
 
       const { owner, name } = req.params;
-      const status = host.store.getSubscriptionStatus(userId, owner, name);
+      const status = await host.store.getSubscriptionStatus(userId, owner, name);
       return { success: true, data: status };
     },
   );

@@ -143,7 +143,7 @@ export class PeerStore {
   }
 }
 
-function publicPeer(peer: PeerRow): PeerPublic {
+export function publicPeer(peer: PeerRow): PeerPublic {
   return {
     id: peer.id,
     name: peer.name,

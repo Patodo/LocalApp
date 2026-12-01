@@ -7,7 +7,7 @@ export async function registerSyncSource(app: FastifyInstance, source: AppSyncSo
   app.addHook("onRequest", async (_request, reply) => {
     if (!source.active) return reply.status(503).send({ success: false, code: "SYNC_SOURCE_STOPPED", error: "Synchronization source is stopped" });
   });
-  app.get("/api/sync-jobs", async (request) => ({ success: true, data: source.jobs.list(userId(request)) }));
+  app.get("/api/sync-jobs", async (request) => ({ success: true, data: await source.jobs.list(userId(request)) }));
 
   app.post<{ Params: { name: string } }>("/api/me/apps/:name/sync", async (request, reply) => {
     try {
@@ -15,7 +15,7 @@ export async function registerSyncSource(app: FastifyInstance, source: AppSyncSo
       if (nameError) throw new SyncSourceError(400, nameError, "APP_NAME_INVALID");
       const body = request.body as Record<string, unknown> | null;
       const peerId = body?.peerName !== undefined || body?.peer !== undefined
-        ? source.resolvePeerName(requiredString(body?.peerName ?? body?.peer, "peerName"))
+        ? await source.resolvePeerName(requiredString(body?.peerName ?? body?.peer, "peerName"))
         : requiredString(body?.peerId, "peerId");
       if (!peerId) throw new SyncSourceError(404, "Peer not found", "PEER_NOT_FOUND");
       let job;
@@ -33,7 +33,7 @@ export async function registerSyncSource(app: FastifyInstance, source: AppSyncSo
   });
 
   app.get<{ Params: { id: string } }>("/api/sync-jobs/:id", async (request, reply) => {
-    const job = source.jobs.getOwned(request.params.id, userId(request));
+    const job = await source.jobs.getOwned(request.params.id, userId(request));
     return job ? { success: true, data: job } : reply.status(404).send({ success: false, error: "Synchronization job not found" });
   });
 
@@ -43,7 +43,7 @@ export async function registerSyncSource(app: FastifyInstance, source: AppSyncSo
   });
 
   app.get<{ Params: { id: string } }>("/api/sync-jobs/:id/events", async (request, reply) => {
-    const initial = source.jobs.getOwned(request.params.id, userId(request));
+    const initial = await source.jobs.getOwned(request.params.id, userId(request));
     if (!initial) return reply.status(404).send({ success: false, error: "Synchronization job not found" });
     reply.hijack();
     reply.raw.writeHead(200, {
@@ -53,15 +53,22 @@ export async function registerSyncSource(app: FastifyInstance, source: AppSyncSo
     let ended = false;
     const emitter = source.events(initial.id);
     const finish = () => { if (!ended) { ended = true; reply.raw.end(); } };
-    const write = (job: typeof initial) => { if (!ended) reply.raw.write(`event: status\ndata: ${JSON.stringify(job)}\n\n`); };
+    let lastHistoryLength = -1;
+    const write = (job: typeof initial) => {
+      if (ended || job.history.length <= lastHistoryLength) return;
+      lastHistoryLength = job.history.length;
+      reply.raw.write(`event: status\ndata: ${JSON.stringify(job)}\n\n`);
+    };
     if (TERMINAL.has(initial.status)) { write(initial); finish(); return; }
     const listener = (job: typeof initial) => { write(job); if (TERMINAL.has(job.status)) { emitter.off("status", listener); finish(); } };
     emitter.on("status", listener);
-    const current = source.jobs.getOwned(initial.id, userId(request));
+    request.raw.once("close", () => { emitter.off("status", listener); finish(); });
+    let current;
+    try { current = await source.jobs.getOwned(initial.id, userId(request)); }
+    catch { emitter.off("status", listener); finish(); return; }
     if (!current) { emitter.off("status", listener); finish(); return; }
     write(current);
     if (TERMINAL.has(current.status)) { emitter.off("status", listener); finish(); return; }
-    request.raw.once("close", () => { emitter.off("status", listener); finish(); });
   });
 }
 

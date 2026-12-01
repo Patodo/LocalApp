@@ -7,6 +7,7 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
 import WebSocket from "ws";
 import { resolveAuthSession } from "../lib/auth-sessions.js";
 import { findUserById, listAllUsersBasic } from "../lib/meta-sqlite.js";
+import type { PostgresAuthStore } from "../lib/postgres-auth.js";
 
 type RemoteApp = {
   id: string;
@@ -68,14 +69,14 @@ function readRegistry(file: string): Map<string, RemoteApp> {
   return registry;
 }
 
-function browserUser(request: FastifyRequest, app: RemoteApp) {
+async function browserUser(request: FastifyRequest, app: RemoteApp, postgres?: PostgresAuthStore) {
   const token = request.cookies.token;
-  const session = token && resolveAuthSession(token);
+  const session = token && (postgres ? await postgres.resolveAuthSession(token) : resolveAuthSession(token));
   if (!session || !app.users.has(session.userId)) return null;
-  return findUserById(session.userId) ?? null;
+  return (postgres ? await postgres.findUserById(session.userId) : findUserById(session.userId)) ?? null;
 }
 
-function assertion(app: RemoteApp, user: NonNullable<ReturnType<typeof browserUser>>, method: string, target: URL) {
+function assertion(app: RemoteApp, user: NonNullable<Awaited<ReturnType<typeof browserUser>>>, method: string, target: URL) {
   const now = Math.floor(Date.now() / 1000);
   const payload = Buffer.from(JSON.stringify({
     iss: "localapp", aud: app.id, sub: user.id, username: user.name,
@@ -133,12 +134,22 @@ void mount();
 </script></html>`;
 }
 
-export async function registerRemoteApps(server: FastifyInstance, file: string) {
+export async function registerRemoteApps(server: FastifyInstance, file: string, postgres?: PostgresAuthStore) {
   const registry = readRegistry(file);
   await server.register(async app => {
     app.removeAllContentTypeParsers();
     app.addContentTypeParser("*", (_req, stream, done) => done(null, stream));
     const sockets = new Set<WebSocket>();
+    const identify = (request: FastifyRequest, remote: RemoteApp) => browserUser(request, remote, postgres);
+    function recheck(req: FastifyRequest, remote: RemoteApp, deny: () => void) {
+      let pending = false;
+      return setInterval(() => {
+        if (pending) return;
+        pending = true;
+        void identify(req, remote).then(user => { if (!user) deny(); }, deny)
+          .finally(() => { pending = false; });
+      }, 5000);
+    }
     app.addHook("preClose", async () => { for (const socket of sockets) socket.terminate(); });
 
     function find(request: FastifyRequest) {
@@ -153,7 +164,7 @@ export async function registerRemoteApps(server: FastifyInstance, file: string) 
     app.get("/remote/:appId", async (req, reply) => {
       const remote = find(req);
       if (!remote) return reply.code(404).send();
-      if (!browserUser(req, remote)) return reply.code(403).type("text/html").send('<p>请登录 LocalApp 并确认你有此应用的访问权限。</p><a href="/">返回 LocalApp</a>');
+      if (!await identify(req, remote)) return reply.code(403).type("text/html").send('<p>请登录 LocalApp 并确认你有此应用的访问权限。</p><a href="/">返回 LocalApp</a>');
       return reply.header("cache-control", "no-store").type("text/html").send(shell(remote));
     });
     app.get("/remote/:appId/users", async (req, reply) => {
@@ -161,9 +172,10 @@ export async function registerRemoteApps(server: FastifyInstance, file: string) 
       const bearer = req.headers.authorization?.match(/^Bearer ([\w-]+)$/i)?.[1];
       const directoryAccess = remote?.directoryKeyHash && bearer
         && timingSafeEqual(createHash("sha256").update(bearer).digest(), remote.directoryKeyHash);
-      if (!remote || (!browserUser(req, remote) && !directoryAccess)) return reply.code(403).send();
+      if (!remote || (!directoryAccess && !await identify(req, remote))) return reply.code(403).send();
+      const users = postgres ? await postgres.listAllUsersBasic() : listAllUsersBasic();
       return reply.header("cache-control", "no-store").send({
-        users: listAllUsersBasic().filter(user => remote.users.has(user.id)).map(user => ({
+        users: users.filter(user => remote.users.has(user.id)).map(user => ({
           id: user.id, username: user.name, displayName: user.displayName ?? user.name,
         })),
       });
@@ -171,7 +183,7 @@ export async function registerRemoteApps(server: FastifyInstance, file: string) 
 
     async function proxy(req: FastifyRequest, reply: FastifyReply) {
       const remote = find(req);
-      const user = remote && browserUser(req, remote);
+      const user = remote && await identify(req, remote);
       const target = remote && targetUrl(req, remote);
       if (!remote || !user) return reply.code(403).send();
       if (!target) return reply.code(400).send();
@@ -188,7 +200,7 @@ export async function registerRemoteApps(server: FastifyInstance, file: string) 
         const response = await new Promise<import("node:http").IncomingMessage>((resolve, reject) => {
           const outgoing = transport(target, { method: req.method, headers }, resolve);
           outgoing.once("error", reject);
-          const check = setInterval(() => { if (!browserUser(req, remote)) outgoing.destroy(); }, 5000);
+          const check = recheck(req, remote, () => outgoing.destroy());
           reply.raw.once("close", () => {
             clearInterval(check);
             outgoing.destroy();
@@ -235,27 +247,31 @@ export async function registerRemoteApps(server: FastifyInstance, file: string) 
       exposeHeadRoute: false,
       url: "/remote/:appId/proxy/*",
       handler: proxy,
-      wsHandler(connection, req) {
+      async wsHandler(connection, req) {
         const remote = find(req);
-        const user = remote && browserUser(req, remote);
         const target = remote && targetUrl(req, remote);
         const client = connection.socket;
-        if (!remote || !user || !target || !sameOrigin(req)) { client.close(1008); return; }
+        if (!remote || !target || !sameOrigin(req)) { client.close(1008); return; }
+        sockets.add(client);
+        client.once("close", () => sockets.delete(client));
+        client.on("error", () => client.terminate());
+        client.pause();
+        const user = await identify(req, remote).catch(() => null);
+        if (!user || client.readyState !== WebSocket.OPEN) {
+          client.resume();
+          client.close(1008);
+          return;
+        }
         target.protocol = target.protocol === "https:" ? "wss:" : "ws:";
         const upstream = new WebSocket(target, {
           headers: { "x-localapp-identity": assertion(remote, user, "GET", target) },
           handshakeTimeout: 10000,
           maxPayload: 8 * 1024 * 1024,
         });
-        client.pause();
         upstream.once("open", () => client.resume());
-        sockets.add(client);
         sockets.add(upstream);
-        const timer = setInterval(() => {
-          if (!browserUser(req, remote)) client.close(1008);
-        }, 5000);
+        const timer = recheck(req, remote, () => client.close(1008));
         client.on("close", () => {
-          sockets.delete(client);
           clearInterval(timer);
           upstream.terminate();
         });

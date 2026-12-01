@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import fs from "node:fs";
 import path from "node:path";
 import { readPageMeta } from "./page-storage.cjs";
-import { checkPageAccess } from "./access-control.cjs";
+import { checkPageAccessAsync } from "./access-control.cjs";
 
 export interface ApplicationShellHost {
   webRoot: string;
@@ -30,7 +30,7 @@ export async function registerApplicationShell(app: FastifyInstance, host: Appli
       }
       const verification = host.verification(req, userId, name);
       const visitorId = verification?.actorId ?? host.visitorId(req);
-      if (!verification && !checkPageAccess(meta.pageAccess, visitorId, meta.userId)) {
+      if (!verification && !await checkPageAccessAsync(meta.pageAccess, visitorId, meta.userId)) {
         if (!visitorId) return reply.status(401).send({ success: false, error: "Authentication required" });
         return reply.status(403).send({ success: false, error: "Access denied" });
       }

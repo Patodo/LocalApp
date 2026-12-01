@@ -3,7 +3,7 @@ import path from "node:path";
 import { randomUUID, randomBytes, createHash } from "node:crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { ProjectStore, DevelopmentError } from "./projects.cjs";
-import type { ReleaseBuildStore } from "./releases.cjs";
+import { readReleaseBuild, type ReleaseBuildStore } from "./releases.cjs";
 import { inspectAppPackage } from "@localapp/dsh-app-platform/app-package";
 import { installAppPackage } from "@localapp/dsh-app-platform/app-installer";
 import { createAppDataExport, importAppData, inferAppDataIdentity } from "@localapp/dsh-app-platform/app-data-service";
@@ -15,6 +15,7 @@ export interface Preview {
   id: string;
   projectId?: string;
   productionOwner?: string;
+  postgres?: boolean;
   platformOrigin?: string;
   dataMode?: "test" | "production";
   readSource?: "test" | "production";
@@ -29,6 +30,11 @@ export interface Preview {
   ticketExpires: number;
 }
 export interface PreviewHost {
+  postgres?: {
+    verifyMigrations: NonNullable<Parameters<typeof installAppPackage>[0]["verifyPostgresMigrations"]>;
+    dispose(owner: string, app: string): Promise<void>;
+    copyData?(productionOwner: string, preview: Preview): Promise<{ tables: number; safetyBackupId: string }>;
+  };
   authorize(request: FastifyRequest, preview: Preview): void;
   cookie(request: FastifyRequest, preview: Preview): string | undefined;
   setCookie(reply: import("fastify").FastifyReply, token: string, preview: Preview): void;
@@ -50,12 +56,15 @@ export class DevelopmentPreviews {
     platformOrigin: string,
     verification = false,
   ) {
-    const project = this.projects.get(id, user),
-      build = this.builds.get(id, user, buildId);
+    const project = await this.projects.getAsync(id, user);
+    const build = await readReleaseBuild(this.builds, id, user, buildId);
     if (build.status !== "succeeded" || !build.packagePath)
       throw new DevelopmentError("只能预览成功构建");
     for (const [host, preview] of this.previews)
-      if (preview.expires < Date.now()) this.previews.delete(host);
+      if (preview.expires < Date.now()) {
+        await this.dispose(preview);
+        this.previews.delete(host);
+      }
     if (this.previews.size >= 100)
       throw new DevelopmentError("预览数量已满，请稍后重试", 429);
     const inspected = await inspectAppPackage(build.packagePath);
@@ -80,16 +89,23 @@ export class DevelopmentPreviews {
       throw new DevelopmentError("预览必须使用不同的域名或端口");
     const root = path.join(this.projects.directory, id, "previews", previewId);
     fs.mkdirSync(root, { recursive: true, mode: 0o700 });
-    await installAppPackage({
-      dataDir: root,
-      ownerId: owner,
-      packagePath: build.packagePath,
-    });
+    try {
+      await installAppPackage({
+        dataDir: root,
+        ownerId: owner,
+        packagePath: build.packagePath,
+        verifyPostgresMigrations: this.host.postgres?.verifyMigrations,
+      });
+    } catch (error) {
+      await this.host.postgres?.dispose(owner, project.name);
+      throw error;
+    }
     const ticket = randomBytes(32).toString("hex"),
       preview: Preview = {
         id: previewId, verification, buildId,
         projectId: id,
         productionOwner: project.ownerId,
+        postgres: Boolean(this.host.postgres),
         platformOrigin: main.origin,
         dataMode: "test",
         owner,
@@ -109,12 +125,19 @@ export class DevelopmentPreviews {
   }
   list(projectId:string,user:string) {
     const project=this.projects.get(projectId,user);
-    return [...this.previews.values()].filter(preview=>preview.projectId===project.id&&preview.productionOwner===user&&preview.expires>Date.now()).map(preview=>({id:preview.id,buildId:preview.buildId,verification:!!preview.verification,expiresAt:new Date(preview.expires).toISOString()})).reverse();
+    return this.listOwned(project.id, user);
   }
-  setDataMode(projectId: string | undefined, user: string, previewId: string, mode: "test" | "production", writeSource: "test" | "production" = "test") {
+  async listAsync(projectId: string, user: string) {
+    const project = await this.projects.getAsync(projectId, user);
+    return this.listOwned(project.id, user);
+  }
+  private listOwned(projectId: string, user: string) {
+    return [...this.previews.values()].filter(preview=>preview.projectId===projectId&&preview.productionOwner===user&&preview.expires>Date.now()).map(preview=>({id:preview.id,buildId:preview.buildId,verification:!!preview.verification,expiresAt:new Date(preview.expires).toISOString()})).reverse();
+  }
+  async setDataMode(projectId: string | undefined, user: string, previewId: string, mode: "test" | "production", writeSource: "test" | "production" = "test") {
     const preview = this.previews.get(previewId);
     if (!preview?.projectId) throw new DevelopmentError("预览已结束", 404);
-    const project = this.projects.get(projectId ?? preview.projectId, user);
+    const project = await this.projects.getAsync(projectId ?? preview.projectId, user);
     if (preview.projectId !== project.id || preview.productionOwner !== user || preview.expires < Date.now())
       throw new DevelopmentError("预览已结束", 404);
     if ((mode === "production" || writeSource === "production") && !readPageMeta(this.dataDir, project.ownerId, project.name))
@@ -132,9 +155,13 @@ export class DevelopmentPreviews {
     if (direction !== "production-to-test") throw new DevelopmentError("仅支持将生产数据复制到测试环境");
     const preview = this.previews.get(previewId);
     if (!preview?.projectId) throw new DevelopmentError("预览已结束", 404);
-    const project = this.projects.get(preview.projectId, user);
+    const project = await this.projects.getAsync(preview.projectId, user);
     if (preview.productionOwner !== user || preview.expires < Date.now()) throw new DevelopmentError("预览已结束", 404);
     if (!readPageMeta(this.dataDir, project.ownerId, project.name)) throw new DevelopmentError("应用尚未上线，没有生产数据", 409);
+    if (preview.postgres) {
+      if (!this.host.postgres?.copyData) throw new DevelopmentError("PostgreSQL 预览数据复制尚未配置", 503);
+      return this.host.postgres.copyData(project.ownerId, preview);
+    }
     const testDirectory = getPageDir(preview.dataDir, preview.owner, preview.app);
     const productionDirectory = getPageDir(this.dataDir, project.ownerId, project.name);
     const source = productionDirectory;
@@ -146,7 +173,19 @@ export class DevelopmentPreviews {
       return {...result, warning: exported.foreignKeyViolations?.length ? `生产数据已有 ${exported.foreignKeyViolations.length} 条外键关联异常，已原样复制，未新增异常；生产数据未修改。` : undefined};
     } finally { exported.cleanup(); }
   }
-  close() { this.previews.clear(); }
+  private async dispose(preview: Preview) {
+    if (preview.postgres) await this.host.postgres?.dispose(preview.owner, preview.app);
+  }
+  async close() {
+    const active = [...this.previews.values()];
+    this.previews.clear();
+    const errors: unknown[] = [];
+    for (const preview of active) {
+      try { await this.dispose(preview); }
+      catch (error) { errors.push(error); }
+    }
+    if (errors.length) throw new AggregateError(errors, "无法清理开发预览数据库");
+  }
   attach(app: FastifyInstance) {
     app.addHook("onRequest", async (req, reply) => {
       const host = req.headers.host ?? "";

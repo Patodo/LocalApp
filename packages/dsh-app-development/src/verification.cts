@@ -18,13 +18,13 @@ export function validateVerificationSteps(value:unknown):VerificationStep[] {
 export class VerificationStore {
  private active=new Set<string>();
  constructor(private projects:ProjectStore){}
- begin(id:string,user:string,build:{id:string;sourceVersion:string},steps:VerificationStep[],status="running"){
-  const directory=this.directory(id,user);fs.mkdirSync(directory,{recursive:true,mode:0o700});const record={id:randomUUID(),buildId:build.id,sourceVersion:build.sourceVersion,createdAt:new Date().toISOString(),steps,status,result:{},screenshot:false};
+ async begin(id:string,user:string,build:{id:string;sourceVersion:string},steps:VerificationStep[],status="running"){
+  const directory=await this.directory(id,user);fs.mkdirSync(directory,{recursive:true,mode:0o700});const record={id:randomUUID(),buildId:build.id,sourceVersion:build.sourceVersion,createdAt:new Date().toISOString(),steps,status,result:{},screenshot:false};
   this.active.add(record.id);fs.writeFileSync(path.join(directory,record.id+".json"),JSON.stringify(record),{mode:0o600});return record;
  }
- private directory(id:string,user:string){this.projects.get(id,user);return path.join(this.projects.directory,id,"verification");}
- save(id:string,user:string,build:{id:string;sourceVersion:string},steps:VerificationStep[],result:any,existingId?:string){
-  const directory=this.directory(id,user);fs.mkdirSync(directory,{recursive:true,mode:0o700});
+ private async directory(id:string,user:string){await this.projects.getAsync(id,user);return path.join(this.projects.directory,id,"verification");}
+ async save(id:string,user:string,build:{id:string;sourceVersion:string},steps:VerificationStep[],result:any,existingId?:string){
+  const directory=await this.directory(id,user);fs.mkdirSync(directory,{recursive:true,mode:0o700});
   const runId=existingId??randomUUID();
   if(!/^[a-f0-9-]{36}$/.test(runId))throw new DevelopmentError("验收标识无效");
   this.active.delete(runId);
@@ -35,9 +35,9 @@ export class VerificationStore {
   if(Buffer.byteLength(JSON.stringify(data))>220*1024)throw new DevelopmentError('验收记录过大');
   const record={id:runId,buildId:build.id,sourceVersion:build.sourceVersion,createdAt:new Date().toISOString(),steps,status:data.error||data.status==='failed'?'failed':data.status==='passed'&&steps.some(step=>step.action==='assert')&&Array.isArray(data.results)&&data.results.length===steps.length&&data.results.every((step:any)=>step.status==='passed')?'passed':'observed',result:data,screenshot};
   fs.writeFileSync(path.join(directory,runId+'.json'),JSON.stringify(record),{mode:0o600});
-  const rows=this.list(id,user);for(const old of rows.slice(20)){for(const extension of ['.json','.png'])fs.rmSync(path.join(directory,old.id+extension),{force:true});}
+  const rows=await this.list(id,user);for(const old of rows.slice(20)){for(const extension of ['.json','.png'])fs.rmSync(path.join(directory,old.id+extension),{force:true});}
   return record;
  }
- list(id:string,user:string){const directory=this.directory(id,user);if(!fs.existsSync(directory))return [];return fs.readdirSync(directory).filter(name=>/^[a-f0-9-]+\.json$/.test(name)).map(name=>(()=>{const file=path.join(directory,name),record=JSON.parse(fs.readFileSync(file,'utf8'));if(['running','queued'].includes(record.status)&&!this.active.has(record.id)){record.status='failed';record.result={error:'Server 重启，验收已中断，请重新执行'};fs.writeFileSync(file,JSON.stringify(record),{mode:0o600});}return record;})()).sort((a,b)=>b.createdAt.localeCompare(a.createdAt));}
- screenshot(id:string,user:string,run:string){if(!/^[a-f0-9-]{36}$/.test(run))throw new DevelopmentError('验收不存在',404);const file=path.join(this.directory(id,user),run+'.png');if(!fs.existsSync(file))throw new DevelopmentError('截图不存在',404);return fs.readFileSync(file);}
+ async list(id:string,user:string){const directory=await this.directory(id,user);if(!fs.existsSync(directory))return [];return fs.readdirSync(directory).filter(name=>/^[a-f0-9-]+\.json$/.test(name)).map(name=>(()=>{const file=path.join(directory,name),record=JSON.parse(fs.readFileSync(file,'utf8'));if(['running','queued'].includes(record.status)&&!this.active.has(record.id)){record.status='failed';record.result={error:'Server 重启，验收已中断，请重新执行'};fs.writeFileSync(file,JSON.stringify(record),{mode:0o600});}return record;})()).sort((a,b)=>b.createdAt.localeCompare(a.createdAt));}
+ async screenshot(id:string,user:string,run:string){if(!/^[a-f0-9-]{36}$/.test(run))throw new DevelopmentError('验收不存在',404);const file=path.join(await this.directory(id,user),run+'.png');if(!fs.existsSync(file))throw new DevelopmentError('截图不存在',404);return fs.readFileSync(file);}
 }

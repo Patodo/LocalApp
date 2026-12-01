@@ -104,7 +104,7 @@ export function normalizeIssueSavedViewQuery(input: unknown): IssueSavedViewQuer
   return query;
 }
 
-function normalizeInput(input: IssueSavedViewInput): { name: string; description: string; query: IssueSavedViewQuery } {
+export function normalizeIssueSavedViewInput(input: IssueSavedViewInput): { name: string; description: string; query: IssueSavedViewQuery } {
   if (!input || typeof input !== "object") throw new TypeError("Invalid saved view");
   if (typeof input.name !== "string" || !input.name.trim()) throw new TypeError("Saved view name is required");
   const name = input.name.trim();
@@ -115,7 +115,7 @@ function normalizeInput(input: IssueSavedViewInput): { name: string; description
   return { name, description, query: normalizeIssueSavedViewQuery(input.query) };
 }
 
-function rowToSavedView(row: Record<string, unknown>): IssueSavedViewRecord {
+export function rowToSavedView(row: Record<string, unknown>): IssueSavedViewRecord {
   return {
     id: Number(row.id), user_id: String(row.user_id), name: String(row.name), description: String(row.description),
     query: normalizeIssueSavedViewQuery(JSON.parse(String(row.query_json))), created_at: String(row.created_at), updated_at: String(row.updated_at),
@@ -150,7 +150,7 @@ async function assertCapacity(db: Awaited<ReturnType<typeof getConnection>>, use
 }
 
 export async function createIssueSavedView(dbPath: string, userId: string, input: IssueSavedViewInput): Promise<IssueSavedViewRecord> {
-  const normalized = normalizeInput(input);
+  const normalized = normalizeIssueSavedViewInput(input);
   await ensureIssueTables(dbPath);
   return runDbTransaction(dbPath, async () => {
     const db = await getConnection(dbPath);
@@ -168,7 +168,7 @@ export async function updateIssueSavedView(dbPath: string, userId: string, id: n
     const db = await getConnection(dbPath);
     const current = readRows(db, "SELECT * FROM _issue_saved_views WHERE id = ? AND user_id = ?", [id, userId])[0];
     if (!current) return null;
-    const normalized = normalizeInput({ name: input.name ?? current.name, description: input.description ?? current.description, query: input.query ?? current.query });
+    const normalized = normalizeIssueSavedViewInput({ name: input.name ?? current.name, description: input.description ?? current.description, query: input.query ?? current.query });
     try { db.run("UPDATE _issue_saved_views SET name = ?, description = ?, query_json = ?, updated_at = ? WHERE id = ? AND user_id = ?", [normalized.name, normalized.description, JSON.stringify(normalized.query), new Date().toISOString(), id, userId]); }
     catch (error) { if (isUniqueNameError(error)) throw new Error("Saved view name already exists"); throw error; }
     return readRows(db, "SELECT * FROM _issue_saved_views WHERE id = ? AND user_id = ?", [id, userId])[0] ?? null;

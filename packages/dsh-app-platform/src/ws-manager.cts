@@ -31,22 +31,35 @@ export interface WsConnectionMetadata {
  * 单实例 server 设计；多实例需替换为 Redis Pub/Sub。
  */
 export class WsManager {
+  private pending = new WeakMap<WebSocket, string[]>();
   private connections = new Map<string, Map<WebSocket, WsConnectionMetadata>>();
 
   add(
     userId: string,
     socket: WebSocket,
     metadata: WsConnectionMetadata = { clientKind: "generic" },
+    ready = true,
   ): void {
     let set = this.connections.get(userId);
     if (!set) {
       set = new Map();
       this.connections.set(userId, set);
     }
+    if (!ready) this.pending.set(socket, []);
     set.set(socket, metadata);
   }
 
+  markReady(socket: WebSocket): void {
+    const queued = this.pending.get(socket);
+    this.pending.delete(socket);
+    for (const payload of queued ?? []) {
+      if (socket.readyState !== socket.OPEN) break;
+      socket.send(payload);
+    }
+  }
+
   remove(userId: string, socket: WebSocket): void {
+    this.pending.delete(socket);
     const set = this.connections.get(userId);
     if (!set) return;
     set.delete(socket);
@@ -66,7 +79,13 @@ export class WsManager {
     for (const socket of set.keys()) {
       if (socket.readyState === socket.OPEN) {
         try {
-          socket.send(payload);
+          const queued = this.pending.get(socket);
+          if (queued && queued.length >= 100) {
+            socket.close(1013, "Connection initialization is busy");
+            continue;
+          }
+          if (queued) queued.push(payload);
+          else socket.send(payload);
           sent++;
         } catch {
           // One broken connection must not prevent durable delivery to peers.
@@ -91,6 +110,7 @@ export class WsManager {
     for (const [socket, metadata] of set) {
       if (
         socket.readyState === socket.OPEN
+        && !this.pending.has(socket)
         && this.meetsDesktopProtocol(metadata, minimumProtocolVersion)
       ) {
         try {
@@ -117,6 +137,7 @@ export class WsManager {
     for (const [socket, metadata] of set) {
       if (
         socket.readyState === socket.OPEN
+        && !this.pending.has(socket)
         && this.meetsDesktopProtocol(metadata, minimumProtocolVersion)
       ) {
         count++;

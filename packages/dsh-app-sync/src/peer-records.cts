@@ -88,7 +88,7 @@ updatePeerVerificationIfCurrent(input: {
   return this.getPeerRecord(input.id) ? "changed" : "missing";
 }
 }
-function peerFromRow(row: Record<string, unknown>): PeerRow {
+export function peerFromRow(row: Record<string, unknown>): PeerRow {
   return {
     id: String(row.id),
     name: String(row.name),

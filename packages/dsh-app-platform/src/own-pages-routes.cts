@@ -5,7 +5,7 @@ import { readPageMeta, getPageDir } from "./page-storage.cjs";
 import { removeDirRecursive } from "./file-utils.cjs";
 import { closeConnectionsForPage } from "./app-db.cjs";
 import { withAppDataMaintenance } from "./app-data-maintenance.cjs";
-import { checkPageAccess } from "./access-control.cjs";
+import { checkPageAccessAsync } from "./access-control.cjs";
 import { getAppLifecycleStatus } from "./app-lifecycle.cjs";
 export interface OwnApplicationPagesHost {
   dataDir: string;
@@ -33,7 +33,7 @@ export async function registerOwnApplicationPages(app: FastifyInstance, host: Ow
         if (!entry.isDirectory()) continue;
         let meta;
         try { meta = readPageMeta(host.dataDir, owner.name, entry.name); } catch { continue; }
-        if (!meta || meta.userId !== owner.name || meta.name !== entry.name || meta.currentVersion < 1 || meta.status === "needs-migration-repair" || getAppLifecycleStatus(meta) !== "online" || !checkPageAccess(meta.pageAccess, visitor, meta.userId)) continue;
+        if (!meta || meta.userId !== owner.name || meta.name !== entry.name || meta.currentVersion < 1 || meta.status === "needs-migration-repair" || getAppLifecycleStatus(meta) !== "online" || !await checkPageAccessAsync(meta.pageAccess, visitor, meta.userId)) continue;
         const item = {userId:meta.userId, name:meta.name, description:typeof meta.description === "string" ? meta.description : "", currentVersion:meta.currentVersion, updatedAt:meta.updatedAt ?? ""};
         if (query && ![item.name,item.description,item.userId].some(value=>value.toLocaleLowerCase().includes(query))) continue;
         apps.push(item);

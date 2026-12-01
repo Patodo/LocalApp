@@ -11,12 +11,12 @@ export function registerDevelopmentProjects(app: FastifyInstance, host: Developm
   const base = "/api/development/projects";
   app.get(base, async (req) => ({
     success: true,
-    data: projects.list(host.user(req)),
+    data: await projects.listAsync(host.user(req)),
   }));
   app.post<{ Body: { name: string } }>(base, async (req, reply) => {
     if (!req.body || typeof req.body.name !== "string")
       throw new DevelopmentError("请输入项目名称");
-    const project = projects.create(
+    const project = await projects.createAsync(
       host.user(req),
       req.body.name,
       templateSource(req.body.name),
@@ -26,19 +26,19 @@ export function registerDevelopmentProjects(app: FastifyInstance, host: Developm
   app.get<{ Params: { id: string } }>(base + "/:id", async (req) => ({
     success: true,
     data: {
-      ...projects.get(req.params.id, host.user(req)),
-      busy: projects.busy(req.params.id, host.user(req)),
+      ...await projects.getAsync(req.params.id, host.user(req)),
+      busy: await projects.busyAsync(req.params.id, host.user(req)),
     },
   }));
   app.get<{ Params: { id: string } }>(base + "/:id/files", async (req) => ({
     success: true,
-    data: projects.files(req.params.id, host.user(req)),
+    data: Object.keys(await projects.sourceFilesAsync(req.params.id, host.user(req))),
   }));
   app.get<{ Params: { id: string } }>(
     base + "/:id/source-manifest",
     async (req) => ({
       success: true,
-      data: Object.entries(projects.sourceFiles(req.params.id, host.user(req))).map(
+      data: Object.entries(await projects.sourceFilesAsync(req.params.id, host.user(req))).map(
         ([file, content]) => {
           const bytes = sourceBytes(content);
           return {
@@ -57,7 +57,7 @@ export function registerDevelopmentProjects(app: FastifyInstance, host: Developm
         throw new DevelopmentError("缺少文件路径");
       return {
         success: true,
-        data: projects.read(req.params.id, host.user(req), req.query.path),
+        data: await projects.readAsync(req.params.id, host.user(req), req.query.path),
       };
     },
   );
@@ -72,7 +72,7 @@ export function registerDevelopmentProjects(app: FastifyInstance, host: Developm
       !(req.body.hash === null || typeof req.body.hash === "string")
     )
       throw new DevelopmentError("保存需要文件内容和版本摘要");
-    projects.write(
+    await projects.writeAsync(
       req.params.id,
       host.user(req),
       req.body.path,
@@ -81,23 +81,23 @@ export function registerDevelopmentProjects(app: FastifyInstance, host: Developm
     );
     return {
       success: true,
-      data: projects.read(req.params.id, host.user(req), req.body.path),
+      data: await projects.readAsync(req.params.id, host.user(req), req.body.path),
     };
   });
   app.get<{ Params: { id: string } }>(base + "/:id/versions", async (req) => ({
     success: true,
-    data: projects.versions(req.params.id, host.user(req)),
+    data: await projects.versionsAsync(req.params.id, host.user(req)),
   }));
   app.get<{ Params: { id: string }; Querystring: { version: string } }>(
     base + "/:id/diff",
     async (req) => {
-      const previous = projects.versionFiles(
+      const previous = await projects.versionFilesAsync(
         req.params.id,
         host.user(req),
         req.query.version,
       );
       const changes = [];
-      const current = projects.sourceFiles(req.params.id, host.user(req));
+      const current = await projects.sourceFilesAsync(req.params.id, host.user(req));
       const files = Object.keys(current);
       for (const file of new Set([...files, ...Object.keys(previous)])) {
         const after = files.includes(file)
@@ -113,7 +113,7 @@ export function registerDevelopmentProjects(app: FastifyInstance, host: Developm
     base + "/:id/restore",
     async (req) => ({
       success: true,
-      data: projects.restore(req.params.id, host.user(req), req.body.version),
+      data: await projects.restoreAsync(req.params.id, host.user(req), req.body.version),
     }),
   );
 }

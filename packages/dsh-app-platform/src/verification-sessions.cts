@@ -27,6 +27,7 @@ export interface VerificationSessionContext {
   actorId: string;
   actorName: string;
   databasePath: string;
+  postgresOwner?: string;
   expiresAt: string;
 }
 
@@ -59,6 +60,12 @@ export interface CreatedVerificationSession extends VerificationSessionContext {
   openToken: string;
 }
 
+export interface VerificationPostgresStore {
+  applies(owner: string, app: string): boolean;
+  create(input: CreateVerificationSessionInput, temporaryOwner: string, maxBytes: number): Promise<void>;
+  dispose(temporaryOwner: string, app: string): Promise<void>;
+}
+
 const VERIFICATION_CAPABILITIES = PLATFORM_CAPABILITIES.verification;
 
 export class VerificationSessionError extends Error {
@@ -78,7 +85,7 @@ export class VerificationSessionStore {
   private readonly sessionsDir: string;
   private readonly auditPath: string;
 
-  constructor(private readonly dataDir: string) {
+  constructor(private readonly dataDir: string, private readonly postgres?: VerificationPostgresStore) {
     this.rootDir = path.join(dataDir, ".verification");
     this.sessionsDir = path.join(this.rootDir, "sessions");
     this.auditPath = path.join(this.rootDir, "audit.jsonl");
@@ -106,16 +113,9 @@ export class VerificationSessionStore {
   }
 
   private async createReserved(input: CreateVerificationSessionInput): Promise<CreatedVerificationSession> {
-    const sourceDatabase = getDbPath(input.pageDir);
-    if (fs.existsSync(sourceDatabase) && fs.statSync(sourceDatabase).size > VERIFICATION_CAPABILITIES.maxDatabaseBytes) {
-      throw new VerificationSessionError("Application database exceeds verification copy limit", "verification_database_too_large", 413);
-    }
-    const snapshot = await exportDatabaseSnapshot(sourceDatabase);
-    if (snapshot.byteLength > VERIFICATION_CAPABILITIES.maxDatabaseBytes) {
-      throw new VerificationSessionError("Application database exceeds verification copy limit", "verification_database_too_large", 413);
-    }
-
     const id = crypto.randomUUID();
+    const postgresOwner = this.postgres?.applies(input.owner, input.app)
+      ? "preview" + id.replaceAll("-", "") : undefined;
     const openToken = crypto.randomBytes(32).toString("base64url");
     const ttlSeconds = Math.max(
       1,
@@ -124,8 +124,22 @@ export class VerificationSessionStore {
     const expiresAt = new Date(Date.now() + ttlSeconds * 1000).toISOString();
     const sessionDir = path.join(this.sessionsDir, id);
     const databasePath = path.join(sessionDir, "app.db");
-    fs.mkdirSync(sessionDir, { recursive: true });
-    fs.writeFileSync(databasePath, snapshot);
+    if (postgresOwner) {
+      try {
+        await this.postgres!.create(input, postgresOwner, VERIFICATION_CAPABILITIES.maxDatabaseBytes);
+      } catch (error) {
+        await this.postgres!.dispose(postgresOwner, input.app).catch(() => undefined);
+        throw error;
+      }
+    } else {
+      const sourceDatabase = getDbPath(input.pageDir);
+      const tooLarge = () => new VerificationSessionError("Application database exceeds verification copy limit", "verification_database_too_large", 413);
+      if (fs.existsSync(sourceDatabase) && fs.statSync(sourceDatabase).size > VERIFICATION_CAPABILITIES.maxDatabaseBytes) throw tooLarge();
+      const snapshot = await exportDatabaseSnapshot(sourceDatabase);
+      if (snapshot.byteLength > VERIFICATION_CAPABILITIES.maxDatabaseBytes) throw tooLarge();
+      fs.mkdirSync(sessionDir, { recursive: true, mode: 0o700 });
+      fs.writeFileSync(databasePath, snapshot, { mode: 0o600 });
+    }
 
     const session: VerificationSession = {
       id,
@@ -136,6 +150,7 @@ export class VerificationSessionStore {
       actorId: input.identity === "owner" ? input.owner : `verification:member:${id}`,
       actorName: input.identity === "owner" ? "Verification Owner" : "Verification Member",
       databasePath,
+      postgresOwner,
       expiresAt,
       tokenHash: digest(openToken),
       cookieHash: "",
@@ -233,6 +248,12 @@ export class VerificationSessionStore {
   }
 
   private removeDatabase(session: VerificationSession): void {
+    if (session.postgresOwner) {
+      void this.postgres?.dispose(session.postgresOwner, session.app).catch(error => {
+        process.stderr.write("[localapp] Could not dispose verification PostgreSQL database: " + String(error) + "\n");
+      });
+      return;
+    }
     evictConnectionForDbPath(session.databasePath);
     fs.rmSync(path.dirname(session.databasePath), { recursive: true, force: true });
   }
@@ -247,6 +268,7 @@ export class VerificationSessionStore {
       actorId: session.actorId,
       actorName: session.actorName,
       databasePath: session.databasePath,
+      ...(session.postgresOwner ? { postgresOwner: session.postgresOwner } : {}),
       expiresAt: session.expiresAt,
     };
   }

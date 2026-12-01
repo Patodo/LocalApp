@@ -1,7 +1,26 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { randomBytes } from "node:crypto";
 import type { AccountServices } from "./account-services.cjs";
+import type { GroupRoutesHost } from "./groups-routes.cjs";
+import type { GroupRecord, GroupWithMeta } from "./groups.cjs";
 export interface AdministratorAccountsHost extends Pick<AccountServices, "accounts" | "groups"> {
+  postgresAccounts?: {
+    provisionUserWithApiKey(id: string, name: string, passwordHash: string, apiKey: string): Promise<{ id: string; name: string; role: string }>;
+    findUserById(id: string): Promise<{ id: string; name: string; role: string; createdAt: string } | null>;
+    updateUserPasswordAndRevokeSessions(id: string, passwordHash: string, mustChange: boolean): Promise<number | null>;
+    changeUserRole(actorId: string, targetId: string, role: "admin" | "user", protectedUser: boolean):
+      Promise<"updated" | "forbidden" | "not-found" | "protected" | "self" | "last-admin">;
+    deleteUserAccount(actorId: string, targetId: string): Promise<"deleted" | "forbidden" | "not-found">;
+  };
+  postgresGroups?: Pick<GroupRoutesHost, "findGroupById" | "updateGroup" | "addGroupMembers" | "removeGroupMembers" | "getGroupMembers"> & {
+    createGroup(name: string, description: string | undefined, creatorId: string, system: boolean): Promise<GroupRecord>;
+    listSystemGroups(): Promise<GroupWithMeta[]>;
+  };
+  ownsPostgresApplications?(ownerId: string): boolean;
+  listUsers?(page: number, limit: number, search: string): Promise<{
+    data: Array<{ id: string; name: string; role: "admin" | "user"; createdAt: string; mustChangePassword: boolean }>;
+    total: number;
+  }>;
   onCredentialsChanged?(userId: string): Promise<void>;
   bootstrapUserId: string;
   userId(request: FastifyRequest): string | undefined;
@@ -26,12 +45,14 @@ function formatSize(bytes: number): string {
 export async function registerAdministratorAccounts(app: FastifyInstance, host: AdministratorAccountsHost): Promise<void> {
   // GET /api/admin/users — paginated user list
   app.get("/api/admin/users", async (req) => {
-    const page = Math.max(1, parseInt((req.query as any).page || "1", 10));
-    const limit = Math.min(100, Math.max(1, parseInt((req.query as any).limit || "20", 10)));
+    const page = Math.min(Math.floor(Number.MAX_SAFE_INTEGER / 100), Math.max(1, parseInt((req.query as any).page || "1", 10) || 1));
+    const limit = Math.min(100, Math.max(1, parseInt((req.query as any).limit || "20", 10) || 20));
 
     const query = req.query as { search?: unknown };
     const search = typeof query.search === "string" ? query.search.trim() : "";
-    const { data, total } = host.accounts.listUsers(page, limit, search);
+    const { data, total } = host.listUsers
+      ? await host.listUsers(page, limit, search)
+      : host.accounts.listUsers(page, limit, search);
     const users = data.map((u) => {
       const { pages, storageUsed } = host.applicationSummary(u.id);
       return {
@@ -61,7 +82,8 @@ export async function registerAdministratorAccounts(app: FastifyInstance, host: 
     const apiKey = randomBytes(24).toString("hex");
     const passwordHash = await host.hashPassword(temporaryPassword, 10);
     try {
-      const user = host.accounts.provisionUserWithApiKey(username, username, passwordHash, apiKey);
+      const accounts = host.postgresAccounts ?? host.accounts;
+      const user = await accounts.provisionUserWithApiKey(username, username, passwordHash, apiKey);
       return {
         success: true,
         data: {
@@ -88,14 +110,16 @@ export async function registerAdministratorAccounts(app: FastifyInstance, host: 
       return reply.status(400).send({ success: false, error: "userId is required" });
     }
 
-    const user = host.accounts.findUserById(userId);
+    const accounts = host.postgresAccounts ?? host.accounts;
+    const user = await accounts.findUserById(userId);
     if (!user) {
       return reply.status(404).send({ success: false, error: "User not found" });
     }
 
     const temporaryPassword = host.generateTemporaryPassword();
     const passwordHash = await host.hashPassword(temporaryPassword, 10);
-    host.accounts.updateUserPasswordAndRevokeSessions(userId, passwordHash, true);
+    const version = await accounts.updateUserPasswordAndRevokeSessions(userId, passwordHash, true);
+    if (version === null) return reply.status(404).send({ success: false, error: "User not found" });
     await host.onCredentialsChanged?.(userId);
 
     return {
@@ -111,6 +135,20 @@ export async function registerAdministratorAccounts(app: FastifyInstance, host: 
 
     if (role !== "admin" && role !== "user") {
       return reply.status(400).send({ success: false, error: "Invalid role" });
+    }
+
+    if (host.postgresAccounts) {
+      const actor = host.userId(req);
+      if (!actor) return reply.status(403).send({ success: false, error: "Admin access required" });
+      const outcome = await host.postgresAccounts.changeUserRole(actor, id, role, host.isProtectedUserId(id));
+      switch (outcome) {
+        case "updated": return { success: true, data: { id, role } };
+        case "forbidden": return reply.status(403).send({ success: false, error: "Admin access required" });
+        case "not-found": return reply.status(404).send({ success: false, error: "User not found" });
+        case "protected": return reply.status(400).send({ success: false, error: "Cannot demote protected user" });
+        case "self": return reply.status(400).send({ success: false, error: "Cannot demote yourself" });
+        case "last-admin": return reply.status(400).send({ success: false, error: "Cannot demote the last admin" });
+      }
     }
 
     const user = host.accounts.findUserById(id);
@@ -138,7 +176,7 @@ export async function registerAdministratorAccounts(app: FastifyInstance, host: 
   // GET /api/admin/users/:id — user detail
   app.get<{ Params: { id: string } }>("/api/admin/users/:id", async (req, reply) => {
     const { id } = req.params;
-    const user = host.accounts.findUserById(id);
+    const user = await (host.postgresAccounts ?? host.accounts).findUserById(id);
     if (!user) {
       return reply.status(404).send({ success: false, error: "User not found" });
     }
@@ -169,6 +207,21 @@ export async function registerAdministratorAccounts(app: FastifyInstance, host: 
       return reply.status(400).send({ success: false, error: "Cannot delete yourself" });
     }
 
+    if (host.postgresAccounts) {
+      const actor = host.userId(req);
+      if (!actor) return reply.status(403).send({ success: false, error: "Admin access required" });
+      if (host.ownsPostgresApplications?.(id) || host.applicationSummary(id).pages > 0) {
+        return reply.status(409).send({
+          success: false, code: "USER_OWNS_APPLICATIONS",
+          error: "Remove or transfer the user's applications before deleting this account",
+        });
+      }
+      const outcome = await host.postgresAccounts.deleteUserAccount(actor, id);
+      if (outcome === "forbidden") return reply.status(403).send({ success: false, error: "Admin access required" });
+      if (outcome === "not-found") return reply.status(404).send({ success: false, error: "User not found" });
+      return { success: true, data: { deleted: true, id } };
+    }
+
     const user = host.accounts.findUserById(id);
     if (!user) {
       return reply.status(404).send({ success: false, error: "User not found" });
@@ -180,11 +233,11 @@ export async function registerAdministratorAccounts(app: FastifyInstance, host: 
   });
 
   // --- System Group Management ---
+  const groups = host.postgresGroups ?? host.groups;
 
   // GET /api/admin/groups — list system groups
   app.get("/api/admin/groups", async () => {
-    const groups = host.groups.listSystemGroups();
-    return { success: true, data: groups };
+    return { success: true, data: await groups.listSystemGroups() };
   });
 
   // POST /api/admin/groups — create system group
@@ -194,7 +247,7 @@ export async function registerAdministratorAccounts(app: FastifyInstance, host: 
       return reply.status(400).send({ success: false, error: "Group name is required" });
     }
     try {
-      const group = host.groups.createGroup(name.trim(), description, host.bootstrapUserId, true);
+      const group = await groups.createGroup(name.trim(), description, host.bootstrapUserId, true);
       return reply.status(201).send({ success: true, data: group });
     } catch (e: any) {
       if (e.message === "GROUP_NAME_EXISTS") {
@@ -206,26 +259,26 @@ export async function registerAdministratorAccounts(app: FastifyInstance, host: 
 
   // PUT /api/admin/groups/:id — update system group
   app.put<{ Params: { id: string } }>("/api/admin/groups/:id", async (req, reply) => {
-    const group = host.groups.findGroupById(req.params.id);
+    const group = await groups.findGroupById(req.params.id);
     if (!group) return reply.status(404).send({ success: false, error: "Group not found" });
     if (!group.system) return reply.status(400).send({ success: false, error: "Not a system group" });
 
     const { name, description } = req.body as { name?: string; description?: string };
     try {
-      host.groups.updateGroup(group.id, name, description);
+      await groups.updateGroup(group.id, name, description);
     } catch (e: any) {
       if (e.message === "GROUP_NAME_EXISTS") {
         return reply.status(409).send({ success: false, error: "Group name already exists" });
       }
       throw e;
     }
-    const updated = host.groups.findGroupById(group.id);
+    const updated = await groups.findGroupById(group.id);
     return { success: true, data: updated };
   });
 
   // POST /api/admin/groups/:id/members — add members to system group
   app.post<{ Params: { id: string } }>("/api/admin/groups/:id/members", async (req, reply) => {
-    const group = host.groups.findGroupById(req.params.id);
+    const group = await groups.findGroupById(req.params.id);
     if (!group) return reply.status(404).send({ success: false, error: "Group not found" });
     if (!group.system) return reply.status(400).send({ success: false, error: "Not a system group" });
 
@@ -234,14 +287,14 @@ export async function registerAdministratorAccounts(app: FastifyInstance, host: 
       return reply.status(400).send({ success: false, error: "userIds array is required" });
     }
 
-    host.groups.addGroupMembers(group.id, userIds);
-    const members = host.groups.getGroupMembers(group.id);
+    await groups.addGroupMembers(group.id, userIds);
+    const members = await groups.getGroupMembers(group.id);
     return { success: true, data: members };
   });
 
   // POST /api/admin/groups/:id/members/remove — remove members from system group
   app.post<{ Params: { id: string } }>("/api/admin/groups/:id/members/remove", async (req, reply) => {
-    const group = host.groups.findGroupById(req.params.id);
+    const group = await groups.findGroupById(req.params.id);
     if (!group) return reply.status(404).send({ success: false, error: "Group not found" });
     if (!group.system) return reply.status(400).send({ success: false, error: "Not a system group" });
 
@@ -250,8 +303,8 @@ export async function registerAdministratorAccounts(app: FastifyInstance, host: 
       return reply.status(400).send({ success: false, error: "userIds array is required" });
     }
 
-    host.groups.removeGroupMembers(group.id, userIds);
-    const members = host.groups.getGroupMembers(group.id);
+    await groups.removeGroupMembers(group.id, userIds);
+    const members = await groups.getGroupMembers(group.id);
     return { success: true, data: members };
   });
 }

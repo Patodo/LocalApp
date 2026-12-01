@@ -1,12 +1,12 @@
 import { registerPeerProtocol } from "@localapp/dsh-app-sync/peer-protocol-routes";
-import { registerPeers } from "@localapp/dsh-app-sync/peers-routes";
+import { registerPeers, type PeerRouteStore } from "@localapp/dsh-app-sync/peers-routes";
 import { PeerStore, type PeerSecrets } from "@localapp/dsh-app-sync/peer-store";
 import type { PeerPersistence } from "@localapp/dsh-app-sync/peer-records";
-import { AppSyncSource, type SyncPeers } from "@localapp/dsh-app-sync/app-sync-source";
+import { AppSyncSource, type AppSyncSourceOptions, type SyncPeers } from "@localapp/dsh-app-sync/app-sync-source";
 import { registerSyncSource } from "@localapp/dsh-app-sync/sync-source-routes";
 import { registerSyncTarget } from "@localapp/dsh-app-sync/sync-target-routes";
 import { AppSyncTarget } from "@localapp/dsh-app-sync/app-sync-target";
-import { SyncJobStore, type SyncJobPersistence } from "@localapp/dsh-app-sync/sync-job-store";
+import { SyncJobStore, type SyncJobPersistence, type SyncJobs } from "@localapp/dsh-app-sync/sync-job-store";
 import { SyncSessionStore } from "@localapp/dsh-app-sync/sync-session-store";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { Context, Service } from "@deepseek-ai/cordis";
@@ -30,7 +30,7 @@ export default class Contribution extends Service {
         source: AppSyncSource;
         userId: Parameters<typeof registerSyncSource>[2];
         authenticateUser: (scope: FastifyInstance) => Promise<void>;
-        peers: PeerStore;
+        peers: PeerRouteStore;
         authenticateAdministrator: Parameters<typeof registerPeers>[2];
     }) {
         this.assertActive();
@@ -46,17 +46,20 @@ export default class Contribution extends Service {
         dataDir: string;
         secrets: PeerSecrets;
         persistence: PeerPersistence;
+        peerStore?: PeerRouteStore & SyncPeers;
+        jobStore?: SyncJobs;
+        sourceOptions?: AppSyncSourceOptions;
     }) {
         this.assertActive();
-        const peerStore = this.peers(host.secrets, host.persistence);
+        const peerStore = host.peerStore ?? this.peers(host.secrets, host.persistence);
         const sessions = this.syncSessions({ dataDir: host.dataDir });
         sessions.prune();
-        const jobs = this.syncJobs(host.persistence);
-        jobs.reconcileInterrupted();
+        const jobs = host.jobStore ?? this.syncJobs(host.persistence);
+        await jobs.reconcileInterrupted();
         const syncTarget = this.syncTarget(host.dataDir, sessions);
         await syncTarget.reconcileInterrupted();
         this.assertActive();
-        const syncSource = this.syncSource(host.dataDir, jobs, peerStore);
+        const syncSource = this.syncSource(host.dataDir, jobs, peerStore, host.sourceOptions);
         return { peerStore, syncTarget, syncSource };
     }
     readonly registerPeerProtocol = this.route(registerPeerProtocol);
@@ -66,9 +69,9 @@ export default class Contribution extends Service {
         return new PeerStore(secrets, persistence);
     }
     readonly registerSyncSource = this.route(registerSyncSource);
-    syncSource(dataDir: string, jobs: SyncJobStore, peers: SyncPeers) {
+    syncSource(dataDir: string, jobs: SyncJobs, peers: SyncPeers, options?: AppSyncSourceOptions) {
         this.assertActive();
-        const source = new AppSyncSource(dataDir, jobs, peers);
+        const source = new AppSyncSource(dataDir, jobs, peers, options);
         this.ctx.effect(() => () => source.shutdown());
         return source;
     }

@@ -1,5 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import path from "node:path";
+import { readFile } from "node:fs/promises";
+import { Pool } from "pg";
+import { PostgresAuthStore } from "./lib/postgres-auth.js";
 import { createServerConfigStore } from "./lib/server-config-store.js";
 import type { WorkerMessage } from "./worker.js";
 import { closeMetaDb, initMetaDb, listUsers } from "./lib/meta-sqlite.js";
@@ -31,11 +34,11 @@ function parseStartOptions(args: string[]): StartOptions {
 
 export async function runCli(args = process.argv.slice(2)): Promise<void> {
   const options = parseStartOptions(args);
-  const env = { ...process.env, ...(options.dataDir ? { DATA_DIR: options.dataDir } : {}) };
+  const env: NodeJS.ProcessEnv = { ...process.env, ...(options.dataDir ? { DATA_DIR: options.dataDir } : {}) };
   const configStore = createServerConfigStore({ env });
   const config = await configStore.read();
-  const setupRequired = await requiresSetup(config.dataDir);
   if (options.host !== undefined || options.port !== undefined) {
+    const setupRequired = await requiresSetup(config.dataDir, env.LOCALAPP_POSTGRES_PLATFORM_URL_FILE);
     await configStore.write(await configStore.validate({
       ...config,
       listenHost: setupRequired ? "127.0.0.1" : (options.host ?? config.listenHost),
@@ -109,7 +112,19 @@ export async function runCli(args = process.argv.slice(2)): Promise<void> {
   await attachWorker();
 }
 
-async function requiresSetup(dataDir: string): Promise<boolean> {
+async function requiresSetup(dataDir: string, postgresUrlFile?: string): Promise<boolean> {
+  if (postgresUrlFile) {
+    const pool = new Pool({
+      connectionString: (await readFile(postgresUrlFile, "utf8")).trim(),
+      max: 1,
+      connectionTimeoutMillis: 5_000,
+    });
+    try {
+      return await new PostgresAuthStore(pool).countUsers() === 0;
+    } finally {
+      await pool.end();
+    }
+  }
   await initMetaDb(dataDir);
   try {
     return listUsers(1, 1).total === 0;

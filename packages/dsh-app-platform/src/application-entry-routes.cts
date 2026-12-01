@@ -26,7 +26,7 @@ declare module "fastify" {
 
 import { createApplicationCrdt } from "./crdt-handler.cjs";
 import { handleContentUpload as uploadContent, handleContentRead as readContent } from "./content-handler.cjs";
-import { ContentBundles, BundleError, canExportFile, validateBundleFiles } from "./content-bundles.cjs";
+import { ContentBundles, BundleError, canExportFile, isFileUploader, validateBundleFiles } from "./content-bundles.cjs";
 import { openObject } from "./content-storage.cjs";
 import type * as ContentStorage from "./content-storage.cjs";
 import type { ApplicationNotificationHost } from "./notify-handler.cjs";
@@ -35,22 +35,38 @@ import type { VerificationSessionStore } from "./verification-sessions.cjs";
 import type { createDesktopActionRoutes } from "./desktop-actions-routes.cjs";
 import type { createDeviceActionRoutes } from "./device-actions-routes.cjs";
 import type {} from "@fastify/cookie";
+type ApplicationEntryUser = { name: string; displayName?: string | null; avatarUrl?: string | null } | null | undefined;
+
 export interface ApplicationEntryHost {
+  apiKeyVisitor?(request: FastifyRequest): Promise<VisitorContext | null>;
+  protectedContent?(owner: string, application: string): {
+    canRead(key: string, visitorId: string): Promise<boolean>;
+    readKeys(keys: string[], visitorId: string): Promise<Set<string>>;
+  } | undefined;
+  postgresNamedSql?(owner: string, application: string, isUploader: (key: string, user: string) => boolean, dataDirectory: string): import("./backend-contract.cjs").NamedSqlPostgresExecutor;
   onStop?(cleanup: () => void): void;
   collaborationEnabled?:boolean;
   deviceServicesEnabled?:boolean;
   createCrdt?: typeof createApplicationCrdt;
+  collaborationPostgres?(request: FastifyRequest, owner: string, app: string,
+    commit: Parameters<NonNullable<ApplicationCollaborationHost["postgres"]>>[3],
+    isUploader: (key: string, user: string) => boolean,
+  ): ReturnType<NonNullable<ApplicationCollaborationHost["postgres"]>>;
+  crdtPersistence?: Parameters<typeof createApplicationCrdt>[0]["persistence"];
+  crdtUser?: Parameters<typeof createApplicationCrdt>[0]["user"];
+  crdtKeyOwner?: Parameters<typeof createApplicationCrdt>[0]["validateApiKey"];
   createCollaboration?: typeof createApplicationCollaboration;
   webRoot: string;
   dataDir(request?: FastifyRequest): string;
-  previewData?(request: FastifyRequest): { databasePath: string; ownerId: string; readSource: "test" | "production"; writeSource: "test" | "production" } | undefined;
+  isDevelopmentPreview?(request: FastifyRequest): boolean;
+  previewData?(request: FastifyRequest): { postgres?: boolean; databasePath: string; ownerId: string; readSource: "test" | "production"; writeSource: "test" | "production" } | undefined;
   visitorId(request: FastifyRequest): string | null | undefined;
   visitorName(request: FastifyRequest): string | null | undefined;
   userId(request: FastifyRequest): string | null | undefined;
   now(request: FastifyRequest): string | undefined;
-  keyOwner(key: string): string | null;
-  user: ApplicationCollaborationHost["user"];
-  userCount(): number;
+  keyOwner(key: string): string | null | Promise<string | null>;
+  user(id: string): ApplicationEntryUser | Promise<ApplicationEntryUser>;
+  userCount(): number | Promise<number>;
   pushPageView: ApplicationShellHost["pushPageView"];
   notifications: Pick<ApplicationNotificationHost, "resolveRecipients" | "persistNotifications">;
   storage: Pick<typeof ContentStorage, "putObject" | "getObject"> & Partial<Pick<typeof ContentStorage, "openObject">>;
@@ -73,13 +89,18 @@ function buildServerTime(now: string): { now: string; today: string } {
   };
 }
 
-  const crdt = host.collaborationEnabled===false ? undefined : (host.createCrdt ?? createApplicationCrdt)({ visitorId: host.visitorId, verification: request => request.verificationSession, user: host.user, validateApiKey: host.keyOwner });
+  const crdt = host.collaborationEnabled===false ? undefined : (host.createCrdt ?? createApplicationCrdt)({ visitorId: host.visitorId, verification: request => request.verificationSession, user: host.crdtUser ?? host.user, validateApiKey: host.crdtKeyOwner ?? host.keyOwner, persistence: host.crdtPersistence });
   const unavailable=async(_req:FastifyRequest,reply:FastifyReply,..._args:unknown[])=>reply.code(404).send({success:false,error:"Plugin is not enabled"});
   const { handleCrdtAwareness, handleCrdtEvents, handleCrdtSync, handleCrdtUpdate } = crdt ?? {handleCrdtAwareness:unavailable,handleCrdtEvents:unavailable,handleCrdtSync:unavailable,handleCrdtUpdate:unavailable};
   app.addHook("onClose", async () => crdt?.dispose());
   host.onStop?.(() => crdt?.dispose());
   const collaboration = host.collaborationEnabled===false ? undefined : (host.createCollaboration ?? createApplicationCollaboration)({
-    visitor: visitorFromReq, user: findUserById,
+    visitor: visitorFromReq,
+    user: host.crdtUser ?? findUserById,
+    postgres: host.collaborationPostgres ? (request, owner, appName, commit) => host.collaborationPostgres?.(
+      request, owner, appName, commit,
+      (key, user) => isFileUploader(getPageDir(host.dataDir(request),owner,appName),key,user),
+    ) : undefined,
     verification: request => request.verificationSession,
   });
   const { handleCollaborationEvents, handleCollaborationCommit, handlePresenceEvents, handlePresenceLeaseMutation } = collaboration ?? {handleCollaborationEvents:unavailable,handleCollaborationCommit:unavailable,handlePresenceEvents:unavailable,handlePresenceLeaseMutation:unavailable};
@@ -112,12 +133,12 @@ function buildServerTime(now: string): { now: string; today: string } {
   });
 
   app.get("/setup", async (_req, reply) => {
-    if (host.userCount() !== 0) return reply.status(404).type("text/html").send(HTML_404);
+    if (await host.userCount() !== 0) return reply.status(404).type("text/html").send(HTML_404);
     return serveNextHtml("setup")(_req, reply);
   });
 
   app.get("/setup.txt", async (_req, reply) => {
-    if (host.userCount() !== 0) return reply.status(404).send("");
+    if (await host.userCount() !== 0) return reply.status(404).send("");
     try {
       return reply.type("text/plain; charset=utf-8").send(fs.readFileSync(path.join(webOutDir, "setup.txt"), "utf-8"));
     } catch {
@@ -161,7 +182,7 @@ function buildServerTime(now: string): { now: string; today: string } {
     return {
       success: true,
       data: {
-        users: host.userCount(),
+        users: await host.userCount(),
         pages: totalPages,
         schemas: totalSchemas,
         deploys: totalDeploys,
@@ -183,6 +204,7 @@ function buildServerTime(now: string): { now: string; today: string } {
     dataDir: request => dataDir(request),
     visitorId: request => host.visitorId(request),
     validateApiKey,
+    apiKeyVisitor: host.apiKeyVisitor,
     verification: (request, owner, name) => {
       request.verificationSession = resolveVerification(app, request, owner, name, VERIFICATION_APP_COOKIE);
       return request.verificationSession;
@@ -264,12 +286,28 @@ function buildServerTime(now: string): { now: string; today: string } {
           const owner = preview?.readSource === "production" ? preview.ownerId : userId;
           const directory = preview?.readSource === "production" ? path.dirname(preview.databasePath) : getPageDir(dataDir(req),userId,pageName);
           const scope = `${userId}/${pageName}`;
-          const locations = [{ owner, directory }];
+          const locations = [{ owner, directory, source: preview?.readSource }];
           if (preview && preview.readSource !== preview.writeSource) {
             const writeOwner = preview.writeSource === "production" ? preview.ownerId : userId;
-            locations.push({owner:writeOwner,directory:preview.writeSource === "production" ? path.dirname(preview.databasePath) : getPageDir(dataDir(req),userId,pageName)});
+            locations.push({
+              owner: writeOwner,
+              directory: preview.writeSource === "production" ? path.dirname(preview.databasePath) : getPageDir(dataDir(req), userId, pageName),
+              source: preview.writeSource,
+            });
           }
-          const authorize = (file: {key:string}) => locations.some(location => canExportFile(location.directory,file.key,visitor,preview?.ownerId ?? meta.userId));
+          const allowedObjects = async (files: {key:string}[]) => {
+            const permissions = await Promise.all(locations.map(async location => {
+              const policy = !host.isDevelopmentPreview?.(req) || location.source === "production"
+                ? host.protectedContent?.(location.owner, pageName) : undefined;
+              const allowed = policy ? await policy.readKeys(files.map(file => file.key), visitor) : undefined;
+              return { location, allowed };
+            }));
+            return files.map(file => permissions.flatMap(({ location, allowed }) => {
+              const canRead = allowed ? allowed.has(file.key)
+                : canExportFile(location.directory, file.key, visitor, preview?.ownerId ?? meta.userId);
+              return canRead ? [`${location.owner}/${pageName}/${file.key}`] : [];
+            }));
+          };
           const parts = restPath.split("/");
           const withDownload = (job: import("./content-bundles.cjs").BundleJob) => ({...job,
             ...(job.state === "completed" ? {downloadUrl:`/serve/${userId}/${pageName}/api/content/bundles/${job.id}/download`} : {}),
@@ -278,16 +316,22 @@ function buildServerTime(now: string): { now: string; today: string } {
             if (req.method === "POST" && parts.length === 3) {
               const body = req.body as { files?:unknown; idempotencyKey?:unknown } | null;
               const files = validateBundleFiles(body?.files);
-              const objectKeys = files.map(file => {
-                const candidates = locations.filter(location => canExportFile(location.directory,file.key,visitor,preview?.ownerId ?? meta.userId));
-                if (!candidates.length) throw new BundleError(403,`无权读取文件：${file.key} (${file.path})`);
-                return candidates.map(location => `${location.owner}/${pageName}/${file.key}`);
-              });
-              return reply.status(202).send({success:true,data:withDownload(bundles.create(scope,visitor,files,body?.idempotencyKey,authorize,objectKeys))});
+              const objectKeys = await allowedObjects(files);
+              const denied = files.find((_, index) => !objectKeys[index].length);
+              if (denied) throw new BundleError(403, `无权读取文件：${denied.key} (${denied.path})`);
+              const allowedKeys = new Set(files.map(file => file.key));
+              return reply.status(202).send({success:true,data:withDownload(
+                bundles.create(scope, visitor, files, body?.idempotencyKey, file => allowedKeys.has(file.key), objectKeys),
+              )});
             }
             if (req.method === "GET" && parts.length === 4) return {success:true,data:withDownload(bundles.get(parts[3],scope,visitor))};
             if (req.method === "GET" && parts.length === 5 && parts[4] === "download") {
-              const result = bundles.download(parts[3],scope,visitor,authorize);
+              const result = await bundles.download(parts[3], scope, visitor, async (files, storedKeys) => {
+                const allowed = await allowedObjects(files);
+                const denied = files.find((file, index) =>
+                  !(storedKeys?.[index] ?? [`${scope}/${file.key}`]).every(key => allowed[index].includes(key)));
+                if (denied) throw new BundleError(403, `文件读取权限已失效：${denied.key}`);
+              });
               reply.header("Cache-Control","private, no-store").header("X-Content-Type-Options","nosniff").header("Content-Disposition",`attachment; filename="${parts[3]}.zip"`);
               return reply.type("application/zip").send(fs.createReadStream(result));
             }
@@ -303,10 +347,26 @@ function buildServerTime(now: string): { now: string; today: string } {
           const source = host.previewData?.(req);
           const owner = source?.writeSource === "production" ? source.ownerId : userId;
           const directory = source?.writeSource === "production" ? path.dirname(source.databasePath) : getPageDir(dataDir(req), userId, pageName);
-          return handleContentUpload(req, reply, owner, pageName, directory, `/serve/${userId}/${pageName}/api/content/`, host.visitorId(req) ?? undefined);
+          const protectedUpload = !host.isDevelopmentPreview?.(req) || source?.writeSource === "production"
+            ? host.protectedContent?.(owner, pageName) : undefined;
+          const uploader = host.visitorId(req) ?? (protectedUpload ? (await host.apiKeyVisitor?.(req))?.id : undefined);
+          if (protectedUpload && !uploader) return reply.status(401).send({ success: false, error: "Authentication required" });
+          return handleContentUpload(req, reply, owner, pageName, directory, `/serve/${userId}/${pageName}/api/content/`, uploader ?? undefined);
         }
         if (appRoute.kind === "content-read") {
-          return handleContentRead(req, reply, host.previewData?.(req)?.readSource === "production" ? host.previewData!(req)!.ownerId : userId, pageName, appRoute.key);
+          const source = host.previewData?.(req);
+          const owner = source?.readSource === "production" ? source.ownerId : userId;
+          const policy = !host.isDevelopmentPreview?.(req) || source?.readSource === "production"
+            ? host.protectedContent?.(owner, pageName) : undefined;
+          if (policy) {
+            const user = host.visitorId(req) ?? (await host.apiKeyVisitor?.(req))?.id;
+            if (!user) return reply.status(401).send({ success: false, error: "Authentication required" });
+            if (!await policy.canRead(appRoute.key, user)) {
+              return reply.status(404).send({ success: false, error: "File not found" });
+            }
+            reply.header("cache-control", "private, no-store");
+          }
+          return handleContentRead(req, reply, owner, pageName, appRoute.key);
         }
 
         // Notify endpoint: POST /serve/{userId}/{name}/api/notify
@@ -327,8 +387,21 @@ async function handleCrudRequest(
   userId: string, pageName: string, restPath: string,
   appRoute = matchAppApiRoute(req.method, restPath.slice("api".length)),
 ) {
+  const namedSql = appRoute.kind === "named-query" || appRoute.kind === "named-mutation" || appRoute.kind === "named-mutation-transaction";
+  const preview = host.previewData?.(req);
+  const previewSource = appRoute.kind === "named-query" ? preview?.readSource : preview?.writeSource;
+  const production = previewSource === "production" ? preview : undefined;
+  const contentDirectory = production ? path.dirname(production.databasePath) : getPageDir(dataDir, userId, pageName);
+  const verificationOwner = req.verificationSession?.postgresOwner;
+  const postgres = namedSql && (!req.verificationSession || verificationOwner) && (!host.isDevelopmentPreview?.(req) || previewSource === "production" || preview?.postgres)
+    ? host.postgresNamedSql?.(
+        verificationOwner ?? production?.ownerId ?? userId, pageName,
+        (key, user) => isFileUploader(contentDirectory, key, user), contentDirectory,
+      )
+    : undefined;
+  const visitor = await visitorFromReq(req);
   return handleApplicationData(req, reply, dataDir, userId, pageName, restPath, {
-    visitor: visitorFromReq(req), verification: req.verificationSession, now: host.now(req), previewData: host.previewData?.(req),
+    visitor, verification: req.verificationSession, now: host.now(req), previewData: preview, postgres,
   }, appRoute);
 }
 
@@ -336,7 +409,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function visitorFromReq(req: FastifyRequest): VisitorContext {
+async function visitorFromReq(req: FastifyRequest): Promise<VisitorContext> {
   if (req.verificationSession) {
     return { id: req.verificationSession.actorId, name: req.verificationSession.actorName };
   }
@@ -344,12 +417,13 @@ function visitorFromReq(req: FastifyRequest): VisitorContext {
   if (visitorId) {
     return { id: visitorId, name: host.visitorName(req) ?? null };
   }
+  if (host.apiKeyVisitor) return await host.apiKeyVisitor(req) ?? { id: null, name: null };
   // /serve 路径不挂 authPlugin；API Key 用户在此解析为 visitor 身份
   const apiKey = req.headers["x-api-key"] as string | undefined;
   if (apiKey) {
-    const userId = validateApiKey(apiKey);
+    const userId = await validateApiKey(apiKey);
     if (userId) {
-      const user = findUserById(userId);
+      const user = await findUserById(userId);
       return { id: userId, name: user?.name ?? null };
     }
   }

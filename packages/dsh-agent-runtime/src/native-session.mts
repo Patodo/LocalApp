@@ -33,7 +33,7 @@ export interface NativeSessionConfig extends NativeConnectionConfig {
   fileReferences?: boolean;
   model: string;
   provider?: string;
-  onPrompt?: (sessionId:string)=>()=>void;
+  onPrompt?: (sessionId: string) => (() => void) | Promise<() => void>;
 }
 
 /** Add dsh's real SessionController and Gateway to an isolated user's Harness. */
@@ -142,7 +142,7 @@ export async function mountNativeSessions(ctx: Context, config: NativeSessionCon
         // another application mutation lock or changing the selected model.
         if(repeated)return super.prompt(request,signal);
       }
-      const restore=config.onPrompt?.(request.sessionId);
+      const restore=await config.onPrompt?.(request.sessionId);
       try {
         // dsh restores the model from the last request header. LocalApp selects
         // the provider outside the session, so record that selection through

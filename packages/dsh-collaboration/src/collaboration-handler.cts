@@ -1,15 +1,27 @@
+import { AppDataError } from "@localapp/app-foundation/app-data-errors";
 import type { FastifyRequest, FastifyReply } from "fastify";
 import crypto from "node:crypto";
 import path from "node:path";
 import { readPageMeta, getPageDir } from "@localapp/app-foundation/page-storage";
 import { execRawSql, getDbPath, runDbTransaction } from "@localapp/app-foundation/app-db";
-import { loadBackendContract, loadDefaultBackendContract, executeNamedSql } from "@localapp/app-foundation/backend-contract";
+import { loadBackendContract, loadDefaultBackendContract, executeNamedSql, type NamedSqlPostgresExecutor } from "@localapp/app-foundation/backend-contract";
 import { LocalAppRuntimeError } from "@localapp/app-foundation/runtime-errors";
 import type { VisitorContext } from "@localapp/app-foundation/record-access";
 
+export interface RecordCollaborationCommit {
+  resource: string;
+  recordId: string;
+  baseRevision: number;
+  operationId: string;
+  operationKind: string;
+  params: Record<string, unknown>;
+  now: string;
+}
+
 export interface ApplicationCollaborationHost {
-  visitor(request: FastifyRequest): VisitorContext;
-  user(id: string): { name: string; displayName?: string | null; avatarUrl?: string | null } | null | undefined;
+  visitor(request: FastifyRequest): VisitorContext | Promise<VisitorContext>;
+  postgres?(request: FastifyRequest, owner: string, app: string, commit: RecordCollaborationCommit): NamedSqlPostgresExecutor | undefined;
+  user(id: string): { name: string; displayName?: string | null; avatarUrl?: string | null } | null | undefined | Promise<{ name: string; displayName?: string | null; avatarUrl?: string | null } | null | undefined>;
   verification(request: FastifyRequest): { version: number; databasePath: string } | null | undefined;
 }
 
@@ -201,14 +213,14 @@ function pruneExpiredPresenceLeases(now = Date.now()): void {
   }
 }
 
-function resolvePresenceLease(
+async function resolvePresenceLease(
   req: FastifyRequest,
   appOwner: string,
   appName: string,
   clientId: string,
-): { key: string; lease: PresenceLease } {
-  const visitor = host.visitor(req);
-  const user = visitor.id ? host.user(visitor.id) : null;
+): Promise<{ key: string; lease: PresenceLease }> {
+  const visitor = await host.visitor(req);
+  const user = visitor.id ? await host.user(visitor.id) : null;
   const visitorDetails = visitor.id ? {
     id: visitor.id,
     name: user?.name ?? visitor.name ?? visitor.id,
@@ -230,7 +242,7 @@ function resolvePresenceLease(
   };
 }
 
-function handlePresenceLeaseMutation(
+async function handlePresenceLeaseMutation(
   req: FastifyRequest,
   reply: FastifyReply,
   appOwner: string,
@@ -242,7 +254,7 @@ function handlePresenceLeaseMutation(
     return reply.status(400).send({ success: false, code: "PRESENCE_CLIENT_ID_INVALID", error: "Valid clientId is required" });
   }
   pruneExpiredPresenceLeases();
-  const resolved = resolvePresenceLease(req, appOwner, appName, clientId);
+  const resolved = await resolvePresenceLease(req, appOwner, appName, clientId);
   if (action === "heartbeat") presenceLeases.set(resolved.key, resolved.lease);
   else presenceLeases.delete(resolved.key);
   publishPresenceSnapshot(resolved.lease.channel, appOwner, appName);
@@ -257,7 +269,7 @@ async function handlePresenceEvents(
 ) {
   const requestedClientId = normalizePresenceClientId((req.query as { clientId?: unknown } | undefined)?.clientId);
   const clientId = requestedClientId ?? crypto.randomUUID();
-  const resolved = resolvePresenceLease(req, userId, pageName, clientId);
+  const resolved = await resolvePresenceLease(req, userId, pageName, clientId);
   const client: PresenceSseClient = {
     channel: resolved.lease.channel,
     appOwner: userId,
@@ -330,7 +342,7 @@ async function handleCollaborationCommit(
   }
 
   const dbPath = host.verification(req)?.databasePath ?? getDbPath(pageDir);
-  const visitor = host.visitor(req);
+  const visitor = await host.visitor(req);
   const actorId = visitor.id;
   const operationId = typeof req.body.operationId === "string" && req.body.operationId.trim()
     ? req.body.operationId
@@ -339,7 +351,19 @@ async function handleCollaborationCommit(
   const now = new Date().toISOString();
 
   try {
-    const result = await runDbTransaction(dbPath, async () => {
+    const postgres = host.verification(req) ? undefined : host.postgres?.(req,userId,pageName,{
+      resource,recordId,baseRevision,operationId,operationKind,params,now,
+    });
+    const mutationOptions = {
+      kind: "mutation" as const,
+      name: collaborationResource.mutation,
+      dbPath,
+      body: { params },
+      context: { visitorId: actorId, ownerId: userId, now: new Date(now) },
+    };
+    const result = postgres
+      ? { revision: baseRevision+1, operationId, mutation: await executeNamedSql(contract, { ...mutationOptions, postgres }) }
+      : await runDbTransaction(dbPath, async () => {
       ensureCollaborationTables(dbPath);
       const currentRevision = readRecordRevision(dbPath, userId, pageName, resource, recordId);
       if (currentRevision !== baseRevision) {
@@ -349,18 +373,7 @@ async function handleCollaborationCommit(
         throw conflict;
       }
 
-      const mutationResult = await executeNamedSql(contract, {
-        kind: "mutation",
-        name: collaborationResource.mutation,
-        dbPath,
-        body: { params },
-        context: {
-          visitorId: actorId,
-          ownerId: userId,
-          now: new Date(now),
-        },
-        queue: { bypass: true },
-      });
+      const mutationResult = await executeNamedSql(contract, { ...mutationOptions, queue: { bypass: true } });
 
       const nextRevision = currentRevision + 1;
       execRawSql(
@@ -421,6 +434,9 @@ async function handleCollaborationCommit(
       });
     }
     const message = err?.message ?? "Collaboration commit failed";
+    if (err instanceof AppDataError && err.code === "APP_DATA_MAINTENANCE") {
+      return reply.status(409).send({ success:false,error:message,code:err.code });
+    }
     if (err instanceof LocalAppRuntimeError) {
       return reply.status(err.status).send({ success: false, error: message, code: err.code });
     }

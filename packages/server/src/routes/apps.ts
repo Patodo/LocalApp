@@ -1,11 +1,13 @@
+import type { PostgresAuthStore } from "../lib/postgres-auth.js";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { ApplicationInstallHost } from "@localapp/dsh-app-platform/install-routes";
 import { findUserById } from "../lib/meta-sqlite.js";
 
-export function createApplicationInstallHost(app: FastifyInstance): ApplicationInstallHost {
+export function createApplicationInstallHost(app: FastifyInstance, postgres?: PostgresAuthStore, verify?: ApplicationInstallHost["verifyPostgresMigrations"]): ApplicationInstallHost {
   return {
+    verifyPostgresMigrations: verify,
     dataDir: app.config.dataDir,
     userId: request => (request as FastifyRequest).userId,
-    user: findUserById,
+    user: postgres?.findUserById.bind(postgres) ?? findUserById,
   };
 }

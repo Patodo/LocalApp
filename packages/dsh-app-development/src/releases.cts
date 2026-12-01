@@ -1,11 +1,19 @@
 import fs from "node:fs";
 import path from "node:path";
 import { ProjectStore, DevelopmentError } from "./projects.cjs";
+interface ReleaseBuild {
+  purpose?: string;
+  status: string;
+  packagePath?: string;
+  sha256?: string;
+  sourceVersion: string;
+}
 export interface ReleaseBuildStore {
-  get(project: string, user: string, buildId: string): {
-    purpose?: string; status: string; packagePath?: string;
-    sha256?: string; sourceVersion: string;
-  };
+  get(project: string, user: string, buildId: string): ReleaseBuild;
+  getAsync?(project: string, user: string, buildId: string): Promise<ReleaseBuild>;
+}
+export async function readReleaseBuild(store: ReleaseBuildStore, project: string, user: string, buildId: string) {
+  return store.getAsync ? store.getAsync(project, user, buildId) : store.get(project, user, buildId);
 }
 import { installAppPackage } from "@localapp/dsh-app-platform/app-installer";
 import { inspectAppPackage } from "@localapp/dsh-app-platform/app-package";
@@ -16,12 +24,18 @@ export class DevelopmentReleases {
     private readonly dataDir: string,
     private readonly projects: ProjectStore,
     private readonly builds: ReleaseBuildStore,
+    private readonly verifyPostgresMigrations?: Parameters<typeof installAppPackage>[0]["verifyPostgresMigrations"],
   ) {}
   target(project: string, user: string) {
     const p = this.projects.get(project, user);
-    return {
-      version: readPageMeta(this.dataDir, user, p.name)?.currentVersion ?? 0,
-    };
+    return this.targetVersion(user, p.name);
+  }
+  async targetAsync(project: string, user: string) {
+    const p = await this.projects.getAsync(project, user);
+    return this.targetVersion(user, p.name);
+  }
+  private targetVersion(user: string, name: string) {
+    return { version: readPageMeta(this.dataDir, user, name)?.currentVersion ?? 0 };
   }
   async release(
     project: string,
@@ -30,8 +44,8 @@ export class DevelopmentReleases {
     expected: number,
     key: string,
   ) {
-    const p = this.projects.get(project, user),
-      b = this.builds.get(project, user, buildId);
+    const p = await this.projects.getAsync(project, user);
+    const b = await readReleaseBuild(this.builds, project, user, buildId);
     if (b.purpose === "preview") throw new DevelopmentError("预览尚未通过完整检查，请先执行发布构建");
     if (b.status !== "succeeded" || !b.packagePath)
       throw new DevelopmentError("构建尚未通过检查");
@@ -50,13 +64,14 @@ export class DevelopmentReleases {
       throw new DevelopmentError("应用正在发布", 409);
     this.publishing.add(target);
     try {
-      if (this.target(project, user).version !== expected)
+      if (this.targetVersion(user, p.name).version !== expected)
         throw new DevelopmentError("正式应用版本已改变，请重新检查", 409);
       const inspected = await inspectAppPackage(b.packagePath);
       if (inspected.digest !== b.sha256 || inspected.name !== p.name)
         throw new DevelopmentError("构建包或应用身份已改变");
       const result = await installAppPackage({
         dataDir: this.dataDir,
+          verifyPostgresMigrations: this.verifyPostgresMigrations,
         ownerId: user,
         packagePath: b.packagePath,
         expectedLocalVersion: expected,

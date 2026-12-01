@@ -1,3 +1,4 @@
+import type { VerifyPostgresAppMigrations } from "./app-installer.cjs";
 import type {} from "@fastify/multipart";
 import type { FastifyInstance } from "fastify";
 import crypto from "node:crypto";
@@ -23,9 +24,10 @@ function rawAppResourceUrl(baseUrl: string, userId: string, pageName: string): s
 }
 
 export interface ApplicationUploadHost {
+  verifyPostgresMigrations?: VerifyPostgresAppMigrations;
   dataDir: string;
   userId(request: unknown): string;
-  displayName(userId: string): string | undefined;
+  displayName(userId: string): string | undefined | Promise<string | undefined>;
   publicOrigin(request: unknown): string | null | undefined;
 }
 
@@ -33,7 +35,7 @@ export async function registerApplicationUpload(app: FastifyInstance, host: Appl
   app.post("/api/upload", async (req, reply) => {
     const dataDir = host.dataDir;
     const userId = host.userId(req);
-    const uploaderDisplayName = host.displayName(userId);
+    const uploaderDisplayName = await host.displayName(userId);
     let pageName: string | undefined;
     let dbConfig: ManifestDb | undefined;
     let shellConfig: ShellConfig | undefined;
@@ -171,6 +173,7 @@ export async function registerApplicationUpload(app: FastifyInstance, host: Appl
         dataDir,
         ownerId: userId,
         packagePath,
+        verifyPostgresMigrations: host.verifyPostgresMigrations,
         requireExisting: true,
         ...(uploaderDisplayName ? { uploaderDisplayName } : {}),
       });

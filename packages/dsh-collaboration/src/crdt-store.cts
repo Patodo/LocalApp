@@ -19,15 +19,20 @@ export class CrdtStoreError extends Error {
   }
 }
 
+export interface CrdtPersistence {
+  read(resource: string, documentId: string): Promise<Uint8Array | null>;
+  update<T>(resource: string, documentId: string, actorId: string,
+    apply: (current: Uint8Array | null) => Promise<{ snapshot: Uint8Array; updatedAt: string; result: T }>): Promise<T>;
+}
+
 export async function readCrdtDiff(input: {
   dbPath: string;
   resource: string;
   documentId: string;
   stateVector?: Uint8Array;
+  persistence?: CrdtPersistence;
 }): Promise<Uint8Array> {
-  return runDbTransaction(input.dbPath, async () => {
-    ensureCrdtTable(input.dbPath);
-    const snapshot = readSnapshot(input.dbPath, input.resource, input.documentId);
+  const read = async (snapshot: Uint8Array | null) => {
     const Y = await getYjs();
     try {
       if (input.stateVector && input.stateVector.byteLength > 0) Y.decodeStateVector(input.stateVector);
@@ -44,6 +49,11 @@ export async function readCrdtDiff(input: {
     return input.stateVector && input.stateVector.byteLength > 0
       ? Y.encodeStateAsUpdate(doc, input.stateVector)
       : Y.encodeStateAsUpdate(doc);
+  };
+  if (input.persistence) return read(await input.persistence.read(input.resource,input.documentId));
+  return runDbTransaction(input.dbPath, async () => {
+    ensureCrdtTable(input.dbPath);
+    return read(readSnapshot(input.dbPath,input.resource,input.documentId));
   });
 }
 
@@ -54,11 +64,10 @@ export async function applyCrdtUpdate(input: {
   update: Uint8Array;
   actorId: string;
   maxDocumentBytes: number;
+  persistence?: CrdtPersistence;
 }): Promise<{ snapshotBytes: number; updatedAt: string }> {
   if (input.update.byteLength === 0) throw new CrdtStoreError("CRDT_UPDATE_INVALID", "CRDT update is empty");
-  return runDbTransaction(input.dbPath, async () => {
-    ensureCrdtTable(input.dbPath);
-    const current = readSnapshot(input.dbPath, input.resource, input.documentId);
+  const apply = async (current: Uint8Array | null) => {
     let snapshot: Uint8Array;
     try {
       const Y = await getYjs();
@@ -77,6 +86,12 @@ export async function applyCrdtUpdate(input: {
       );
     }
     const updatedAt = new Date().toISOString();
+    return { snapshot, updatedAt, result: { snapshotBytes: snapshot.byteLength, updatedAt } };
+  };
+  if (input.persistence) return input.persistence.update(input.resource,input.documentId,input.actorId,apply);
+  return runDbTransaction(input.dbPath, async () => {
+    ensureCrdtTable(input.dbPath);
+    const { snapshot, updatedAt, result } = await apply(readSnapshot(input.dbPath,input.resource,input.documentId));
     execRawSql(
       input.dbPath,
       `INSERT INTO ${TABLE} (resource, document_id, snapshot, updated_by, updated_at)
@@ -87,7 +102,7 @@ export async function applyCrdtUpdate(input: {
          updated_at = excluded.updated_at`,
       [input.resource, input.documentId, snapshot, input.actorId, updatedAt],
     );
-    return { snapshotBytes: snapshot.byteLength, updatedAt };
+    return result;
   });
 }
 

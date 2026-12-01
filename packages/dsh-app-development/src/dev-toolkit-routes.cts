@@ -36,12 +36,16 @@ type DevContext = {
   recentUsers: DevContextUser[];
 };
 
+type MaybePromise<T> = T | Promise<T>;
+
 export interface DevToolkitHost {
   isActive?(): boolean;
   dataDir: string;
-  user(id: string): (DevContextUser & { displayName: string | null; avatarUrl: string | null }) | null;
-  users(): Array<{ id: string; name: string; displayName: string | null; avatarUrl: string | null }>;
-  keyOwner(key: string): string | null;
+  user(id: string): MaybePromise<(DevContextUser & { displayName: string | null; avatarUrl: string | null }) | null>;
+  users(): MaybePromise<Array<{ id: string; name: string; displayName: string | null; avatarUrl: string | null; role?: string }>>;
+  keyOwner(key: string): MaybePromise<string | null>;
+  usesPostgres?(owner: string, app: string): boolean;
+  postgresBackups?: NonNullable<import("@localapp/dsh-app-platform/data-settings-routes").ApplicationDataSettingsHost["postgresBackups"]>;
   userId(request: FastifyRequest): string;
   setIdentity(request: FastifyRequest, user: { id: string; name: string; role: string } | null): void;
   recentRequests: RequestLogger["listRecentRequestLogs"];
@@ -61,13 +65,13 @@ async function installRequestContext(app: FastifyInstance): Promise<void> {
     if (validateName(pageName)) return;
 
     const apiKey = req.headers["x-api-key"];
-    const ownerId = typeof apiKey === "string" ? validateApiKey(apiKey) : null;
+    const ownerId = typeof apiKey === "string" ? await validateApiKey(apiKey) : null;
     if (!ownerId) return;
 
-    const context = getContextFor(app, ownerId, pageName);
+    const context = await getContextFor(app, ownerId, pageName);
     delete req.headers["x-api-key"];
     if (context.user) {
-      const user = findUserById(context.user.id);
+      const user = await findUserById(context.user.id);
       host.setIdentity(req, { id: context.user.id, name: user?.name ?? context.user.name, role: user?.role ?? "user" });
     } else {
       host.setIdentity(req, null);
@@ -99,28 +103,29 @@ async function register(app: FastifyInstance): Promise<void> {
   });
 
   app.get("/api/dev/context", async (req, reply) => {
-    const context = getContext(app, req);
+    const context = await getContext(app, req);
     return { success: true, data: cloneContext(context) };
   });
 
   app.put<{ Body: Record<string, unknown> }>("/api/dev/context", async (req, reply) => {
-    const context = getContext(app, req);
-    const next = updateContext(context, req.body);
+    const context = await getContext(app, req);
+    const next = await updateContext(context, req.body);
     if (!next.ok) return reply.status(400).send({ success: false, error: next.error });
     contexts.set(contextKey(app, host.userId(req), devPageName(req)), next.data);
     return { success: true, data: cloneContext(next.data) };
   });
 
   app.get<{ Querystring: { search?: string } }>("/api/dev/users", async (req) => {
-    const context = getContext(app, req);
+    const context = await getContext(app, req);
     const search = req.query.search?.trim().toLowerCase() ?? "";
-    const users = listAllUsersBasic()
-      .map((user) => ({
-        ...user,
-        displayName: user.displayName ?? user.name,
-        role: user.id === context.pageOwnerId ? "owner" : (findUserById(user.id)?.role ?? "user"),
-      }))
-      .filter((user) => !search || [user.id, user.name, user.displayName].some((value) => value.toLowerCase().includes(search)));
+    const directory = (await listAllUsersBasic()).filter(user =>
+      !search || [user.id, user.name, user.displayName ?? user.name].some(value => value.toLowerCase().includes(search)),
+    );
+    const users = await Promise.all(directory.map(async user => ({
+      ...user,
+      displayName: user.displayName ?? user.name,
+      role: user.id === context.pageOwnerId ? "owner" : user.role ?? (await findUserById(user.id))?.role ?? "user",
+    })));
     const currentUser = context.user ? toBasicUser(context.user) : null;
     return {
       success: true,
@@ -138,6 +143,9 @@ async function register(app: FastifyInstance): Promise<void> {
   app.post("/api/dev/data/reset", async (req, reply) => {
     const target = resolveDevApp(app, req, reply);
     if (!target) return;
+    if (host.usesPostgres?.(target.application.owner, target.application.name)) {
+      return reply.status(409).send({ success: false, error: "Use an isolated development preview to reset PostgreSQL test data" });
+    }
     try {
       await resetAppDatabase(target.pageDir, { application: target.application });
       return { success: true, data: { reset: true } };
@@ -150,6 +158,11 @@ async function register(app: FastifyInstance): Promise<void> {
     const target = resolveDevApp(app, req, reply);
     if (!target) return;
     try {
+      if (host.usesPostgres?.(target.application.owner, target.application.name)) {
+        if (!host.postgresBackups) return reply.status(503).send({ success: false, error: "PostgreSQL backups are not configured" });
+        const backup = await host.postgresBackups.create(target.pageDir, target.application, "Dev snapshot");
+        return reply.status(201).send({ success: true, data: { id: backup.id, createdAt: backup.createdAt } });
+      }
       const backup = await createAppBackup(target.pageDir, {
         name: "Dev snapshot",
         source: "manual",
@@ -166,6 +179,11 @@ async function register(app: FastifyInstance): Promise<void> {
     const target = resolveDevApp(app, req, reply);
     if (!target) return;
     try {
+      if (host.usesPostgres?.(target.application.owner, target.application.name)) {
+        if (!host.postgresBackups?.restore) return reply.status(503).send({ success: false, error: "PostgreSQL restore is not configured" });
+        await host.postgresBackups.restore(target.pageDir, target.application, req.params.id);
+        return { success: true, data: { restored: true, id: req.params.id } };
+      }
       getAppBackup(target.pageDir, req.params.id);
       await restoreAppBackup(target.pageDir, req.params.id, { application: target.application });
       return { success: true, data: { restored: true, id: req.params.id } };
@@ -175,7 +193,7 @@ async function register(app: FastifyInstance): Promise<void> {
   });
 
   app.get("/api/dev/diagnostics/requests", async (req) => {
-    const context = getContext(app, req);
+    const context = await getContext(app, req);
     const diagnosticUserId = context.user?.id ?? host.userId(req);
     return {
       success: true,
@@ -190,15 +208,17 @@ async function register(app: FastifyInstance): Promise<void> {
   });
 }
 
-function getContext(app: FastifyInstance, req: FastifyRequest): DevContext {
+function getContext(app: FastifyInstance, req: FastifyRequest): Promise<DevContext> {
   return getContextFor(app, host.userId(req), devPageName(req));
 }
 
-function getContextFor(app: FastifyInstance, ownerId: string, pageName: string): DevContext {
+async function getContextFor(app: FastifyInstance, ownerId: string, pageName: string): Promise<DevContext> {
   const key = contextKey(app, ownerId, pageName);
   const existing = contexts.get(key);
   if (existing) return existing;
-  const user = findUserById(ownerId);
+  const user = await findUserById(ownerId);
+  const concurrent = contexts.get(key);
+  if (concurrent) return concurrent;
   const context: DevContext = {
     user: user ? userToContextUser(user, ownerId) : { id: ownerId, name: ownerId, role: "owner" },
     timeMode: "real",
@@ -211,16 +231,15 @@ function getContextFor(app: FastifyInstance, ownerId: string, pageName: string):
   return context;
 }
 
-function updateContext(context: DevContext, body: Record<string, unknown> | undefined):
-  | { ok: true; data: DevContext }
-  | { ok: false; error: string } {
+async function updateContext(context: DevContext, body: Record<string, unknown> | undefined):
+  Promise<{ ok: true; data: DevContext } | { ok: false; error: string }> {
   if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false, error: "Invalid dev context payload" };
   const next = cloneContext(context);
   if ("user" in body) {
     if (body.user === null) {
       next.user = null;
     } else if (isRecord(body.user) && typeof body.user.id === "string" && body.user.id.trim()) {
-      const user = findUserById(body.user.id);
+      const user = await findUserById(body.user.id);
       if (!user) return { ok: false, error: "Dev context user must be a Server user" };
       next.user = userToContextUser(user, next.pageOwnerId);
       next.recentUsers = [next.user, ...next.recentUsers.filter((recent) => recent.id !== next.user?.id)].slice(0, 2) as DevContextUser[];
@@ -311,13 +330,13 @@ function cloneContext(context: DevContext): DevContext {
   };
 }
 
-function userToContextUser(user: ReturnType<typeof findUserById>, ownerId: string): DevContextUser {
+function userToContextUser(user: NonNullable<Awaited<ReturnType<typeof findUserById>>>, ownerId: string): DevContextUser {
   return {
-    id: user!.id,
-    name: user!.displayName ?? user!.name,
-    role: user!.id === ownerId ? "owner" : user!.role,
-    displayName: user!.displayName,
-    avatarUrl: user!.avatarUrl,
+    id: user.id,
+    name: user.displayName ?? user.name,
+    role: user.id === ownerId ? "owner" : user.role,
+    displayName: user.displayName,
+    avatarUrl: user.avatarUrl,
   };
 }
 

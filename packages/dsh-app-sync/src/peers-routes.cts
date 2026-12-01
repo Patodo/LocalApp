@@ -20,11 +20,15 @@ type PeerRequestBody = {
   acceptInsecureHttp?: unknown;
 };
 
-export async function registerPeers(app: FastifyInstance, peerStore: PeerStore, authenticate: (app: FastifyInstance) => Promise<void>, catalog?: { dataDir: string; desktopControlToken?: string; userId(request: FastifyRequest): string }): Promise<void> {
+export type PeerRouteStore = {
+  [K in "listPublic" | "loadForCheck" | "create" | "getPublic" | "update" | "remove" | "recordVerification"]:
+    (...args: Parameters<PeerStore[K]>) => ReturnType<PeerStore[K]> | Promise<ReturnType<PeerStore[K]>>;
+};
+export async function registerPeers(app: FastifyInstance, peerStore: PeerRouteStore, authenticate: (app: FastifyInstance) => Promise<void>, catalog?: { dataDir: string; desktopControlToken?: string; userId(request: FastifyRequest): string }): Promise<void> {
   await app.register(async (adminScope) => {
     await authenticate(adminScope);
 
-    adminScope.get("/api/peers", async () => ({ success: true, data: peerStore.listPublic() }));
+    adminScope.get("/api/peers", async () => ({ success: true, data: await peerStore.listPublic() }));
 
     if (catalog) {
       const targetFetch = (target: NonNullable<ReturnType<PeerStore["loadForCheck"]>>, route: string) => fetch(target.baseUrl + route, {
@@ -32,7 +36,7 @@ export async function registerPeers(app: FastifyInstance, peerStore: PeerStore, 
       });
       adminScope.get<{ Params: { id: string } }>("/api/peers/:id/apps", async (req, reply) => {
         try {
-          const target = peerStore.loadForCheck(req.params.id);
+          const target = await peerStore.loadForCheck(req.params.id);
           if (!target) return reply.code(404).send({ success: false, error: "对端不存在" });
           const response = await targetFetch(target, "/api/peer/apps");
           if (!response.ok) return reply.code(502).send({ success: false, error: response.status === 404 ? "对端版本不支持应用浏览" : "无法读取对端应用，请检查凭据" });
@@ -53,7 +57,7 @@ export async function registerPeers(app: FastifyInstance, peerStore: PeerStore, 
         const { id, name } = req.params;
         if (validateName(name)) return reply.code(400).send({ success: false, error: "无效的应用名称" });
         try {
-          const target = peerStore.loadForCheck(id);
+          const target = await peerStore.loadForCheck(id);
           if (!target) return reply.code(404).send({ success: false, error: "对端不存在" });
           const base = new URL(target.baseUrl);
           if (base.protocol !== "https:" || base.pathname !== "/") {
@@ -81,7 +85,7 @@ export async function registerPeers(app: FastifyInstance, peerStore: PeerStore, 
         const { id, name } = req.params;
         if (validateName(name)) return reply.code(400).send({ success: false, error: "无效的应用名称" });
         try {
-          const target = peerStore.loadForCheck(id);
+          const target = await peerStore.loadForCheck(id);
           if (!target || !target.baseUrl.startsWith("https://")) return reply.code(404).send({ success: false, error: "HTTPS 对端不可用" });
           const response = await fetch(target.baseUrl + `/api/peer/apps/${name}/shadow-session`, {
             method: "POST", headers: { authorization: `Bearer ${target.apiKey}` },
@@ -103,7 +107,7 @@ export async function registerPeers(app: FastifyInstance, peerStore: PeerStore, 
         }
         let staging: string | undefined;
         try {
-          const target = peerStore.loadForCheck(id);
+          const target = await peerStore.loadForCheck(id);
           if (!target) return reply.code(404).send({ success: false, error: "对端不存在" });
           const ownerId = catalog.userId(req);
           if (readPageMeta(catalog.dataDir, ownerId, name)) {
@@ -141,7 +145,7 @@ export async function registerPeers(app: FastifyInstance, peerStore: PeerStore, 
         const name = requiredName(body?.name);
         const apiKey = requiredApiKey(body?.apiKey);
         const peerUrl = normalizePeerUrl(requiredString(body?.baseUrl, "baseUrl"), body?.acceptInsecureHttp === true);
-        const peer = peerStore.create({ name, apiKey, ...peerUrl });
+        const peer = await peerStore.create({ name, apiKey, ...peerUrl });
         return reply.status(201).send({ success: true, data: peer });
       } catch (error) {
         return peerError(reply, error);
@@ -152,7 +156,7 @@ export async function registerPeers(app: FastifyInstance, peerStore: PeerStore, 
       try {
         const body = req.body as PeerRequestBody | undefined;
         if (!body || Object.keys(body).length === 0) throw new Error("At least one peer setting is required");
-        const existing = peerStore.getPublic(req.params.id);
+        const existing = await peerStore.getPublic(req.params.id);
         if (!existing) return reply.status(404).send({ success: false, error: "Peer not found" });
         const input: { name?: string; baseUrl?: string; apiKey?: string; acceptInsecureHttp?: boolean } = {};
         if (body.name !== undefined) input.name = requiredName(body.name);
@@ -165,7 +169,7 @@ export async function registerPeers(app: FastifyInstance, peerStore: PeerStore, 
           input.baseUrl = url.baseUrl;
           input.acceptInsecureHttp = url.acceptInsecureHttp;
         }
-        const peer = peerStore.update(req.params.id, input);
+        const peer = await peerStore.update(req.params.id, input);
         return { success: true, data: peer };
       } catch (error) {
         return peerError(reply, error);
@@ -173,14 +177,14 @@ export async function registerPeers(app: FastifyInstance, peerStore: PeerStore, 
     });
 
     adminScope.delete<{ Params: { id: string } }>("/api/peers/:id", async (req, reply) => {
-      if (!peerStore.remove(req.params.id)) return reply.status(404).send({ success: false, error: "Peer not found" });
+      if (!(await peerStore.remove(req.params.id))) return reply.status(404).send({ success: false, error: "Peer not found" });
       return reply.status(204).send();
     });
 
     adminScope.post<{ Params: { id: string } }>("/api/peers/:id/check", async (req, reply) => {
       let target;
       try {
-        target = peerStore.loadForCheck(req.params.id);
+        target = await peerStore.loadForCheck(req.params.id);
       } catch {
         return reply.status(502).send({ success: false, error: "Peer capability check failed" });
       }
@@ -191,7 +195,7 @@ export async function registerPeers(app: FastifyInstance, peerStore: PeerStore, 
       } catch {
         return reply.status(502).send({ success: false, error: "Peer capability check failed" });
       }
-      const persisted = peerStore.recordVerification(target, verification);
+      const persisted = await peerStore.recordVerification(target, verification);
       if (persisted.kind !== "updated") {
         if (persisted.kind === "missing") return reply.status(404).send({ success: false, error: "Peer not found" });
         return reply.status(409).send({ success: false, error: "Peer configuration changed during capability check" });

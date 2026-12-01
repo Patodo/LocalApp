@@ -2,12 +2,14 @@ import type {} from "@fastify/cookie";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { clearAuthSessionCookie, setAuthSessionCookie } from "./auth-cookies.cjs";
 import type { ResolvedAuthSession } from "./auth-sessions.cjs";
+type MaybePromise<T> = T | Promise<T>;
+
 export interface BrowserSessionHost {
   token(req: FastifyRequest): string | undefined;
-  findUserById(id: string): { id: string; name: string; role: "admin" | "user" } | null;
-  resolveAuthSession(token: string): ResolvedAuthSession | null;
-  refreshAuthSession(hash: string): { expiresAt: Date } | null;
-  revokeAuthSession(hash: string): boolean;
+  findUserById(id: string): MaybePromise<{ id: string; name: string; role: "admin" | "user" } | null>;
+  resolveAuthSession(token: string): MaybePromise<ResolvedAuthSession | null>;
+  refreshAuthSession(hash: string): MaybePromise<{ expiresAt: Date } | null>;
+  revokeAuthSession(hash: string): MaybePromise<boolean>;
 }
 
 declare module "fastify" {
@@ -31,7 +33,7 @@ export async function registerBrowserSessions(app: FastifyInstance, host: Browse
       return;
     }
 
-    const resolved = resolveAuthSession(token);
+    const resolved = await resolveAuthSession(token);
     if (!resolved) {
       req.visitorId = null;
       req.visitorName = null;
@@ -41,9 +43,9 @@ export async function registerBrowserSessions(app: FastifyInstance, host: Browse
       return;
     }
 
-    const user = findUserById(resolved.userId);
+    const user = await findUserById(resolved.userId);
     if (!user) {
-      revokeAuthSession(resolved.tokenHash);
+      await revokeAuthSession(resolved.tokenHash);
       req.visitorId = null;
       req.visitorName = null;
       req.visitorRole = null;
@@ -58,7 +60,7 @@ export async function registerBrowserSessions(app: FastifyInstance, host: Browse
     req.authSessionTokenHash = resolved.tokenHash;
 
     if (resolved.shouldRefresh) {
-      const refreshed = refreshAuthSession(resolved.tokenHash);
+      const refreshed = await refreshAuthSession(resolved.tokenHash);
       if (refreshed) setAuthSessionCookie(req, reply, token, refreshed.expiresAt);
     }
   });

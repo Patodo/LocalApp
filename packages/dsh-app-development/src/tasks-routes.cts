@@ -7,20 +7,20 @@ import type { TaskStore } from "./task-store.cjs";
 
 export async function registerTasks(
   app: FastifyInstance,
-  services: { taskStore: TaskStore; taskRunner: TaskRunner; agentRunner: AgentRunner; user(request: import("fastify").FastifyRequest): string; isAdministrator(user: string): boolean },
+  services: { taskStore: TaskStore; taskRunner: TaskRunner; agentRunner: AgentRunner; user(request: import("fastify").FastifyRequest): string; isAdministrator(user: string): boolean | Promise<boolean> },
 ): Promise<void> {
   const { taskStore, taskRunner, agentRunner } = services;
-  const requireExecutionAdmin = (user: string, reply: FastifyReply) => {
-    if (services.isAdministrator(user)) return true;
+  const requireExecutionAdmin = async (user: string, reply: FastifyReply) => {
+    if (await services.isAdministrator(user)) return true;
     reply.status(403).send({ success: false, error: "Administrator execution required" });
     return false;
   };
 
-  app.get("/api/tasks", async (request) => ({ success: true, data: taskStore.list(services.user(request)) }));
+  app.get("/api/tasks", async (request) => ({ success: true, data: await taskStore.listAsync(services.user(request)) }));
   app.get("/api/tasks/capabilities", async () => ({ success: true, data: { agents: agentRunner.capabilities() } }));
 
   app.post("/api/tasks", async (request, reply) => {
-    if (!requireExecutionAdmin(services.user(request), reply)) return;
+    if (!await requireExecutionAdmin(services.user(request), reply)) return;
     try {
       const body = request.body as Record<string, unknown> | null;
       const task = await taskRunner.start({
@@ -38,7 +38,7 @@ export async function registerTasks(
   });
 
   app.post("/api/tasks/agents", async (request, reply) => {
-    if (!requireExecutionAdmin(services.user(request), reply)) return;
+    if (!await requireExecutionAdmin(services.user(request), reply)) return;
     try {
       const body = request.body as Record<string, unknown> | null;
       const task = await agentRunner.start({
@@ -55,7 +55,7 @@ export async function registerTasks(
   });
 
   app.get("/api/tasks/:id", async (request, reply) => {
-    const task = taskStore.getOwned((request.params as { id: string }).id, services.user(request));
+    const task = await taskStore.getOwnedAsync((request.params as { id: string }).id, services.user(request));
     if (!task) return reply.status(404).send({ success: false, error: "Task not found" });
     return { success: true, data: task };
   });
@@ -63,7 +63,7 @@ export async function registerTasks(
   app.post("/api/tasks/:id/cancel", async (request, reply) => {
     try {
       const id = (request.params as { id: string }).id;
-      if (!taskStore.getOwned(id, services.user(request))) return reply.status(404).send({ success: false, error: "Task not found" });
+      if (!await taskStore.getOwnedAsync(id, services.user(request))) return reply.status(404).send({ success: false, error: "Task not found" });
       return { success: true, data: await taskRunner.cancel(id) };
     } catch (error) {
       return taskError(reply, error);
@@ -73,11 +73,11 @@ export async function registerTasks(
   app.get("/api/tasks/:id/logs", async (request, reply) => {
     try {
       const id = (request.params as { id: string }).id;
-      if (!taskStore.getOwned(id, services.user(request))) return reply.status(404).send({ success: false, error: "Task not found" });
+      if (!await taskStore.getOwnedAsync(id, services.user(request))) return reply.status(404).send({ success: false, error: "Task not found" });
       const cursorValue = (request.query as { cursor?: unknown }).cursor;
       const cursor = cursorValue === undefined ? 0 : Number(cursorValue);
       if (!Number.isSafeInteger(cursor) || cursor < 0) throw new Error("Invalid log cursor");
-      return { success: true, data: taskRunner.logs(id, cursor) };
+      return { success: true, data: await taskRunner.logsAsync(id, cursor) };
     } catch (error) {
       return taskError(reply, error);
     }
@@ -85,7 +85,7 @@ export async function registerTasks(
 
   app.get("/api/tasks/:id/events", async (request, reply) => {
     const id = (request.params as { id: string }).id;
-    const task = taskStore.getOwned(id, services.user(request));
+    const task = await taskStore.getOwnedAsync(id, services.user(request));
     if (!task) return reply.status(404).send({ success: false, error: "Task not found" });
 
     reply.hijack();
@@ -119,7 +119,7 @@ export async function registerTasks(
       }
     };
     emitter.on("event", listener);
-    const current = taskStore.getOwned(id, services.user(request));
+    const current = await taskStore.getOwnedAsync(id, services.user(request));
     if (!current) {
       emitter.off("event", listener);
       finish();
@@ -140,7 +140,7 @@ export async function registerTasks(
   app.post("/api/tasks/:id/messages", async (request, reply) => {
     try {
       const id = (request.params as { id: string }).id;
-      const task = taskStore.getOwned(id, services.user(request));
+      const task = await taskStore.getOwnedAsync(id, services.user(request));
       if (!task || task.kind !== "agent" || !isAgent(task.executable)) {
         return reply.status(404).send({ success: false, error: "Agent task not found" });
       }

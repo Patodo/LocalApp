@@ -2,14 +2,14 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
 import type { DeliveryPage } from "@localapp/dsh-device-services/notification-delivery";
 import type { InboxItem, InboxPage } from "@localapp/dsh-device-services/notifications";
 export interface ApplicationInboxHost {
-  listInbox(userId: string, options: { limit: number; cursor?: string; unreadOnly: boolean }): InboxPage;
-  getUnreadCount(userId: string): number;
-  markRead(userId: string, id: string): InboxItem | null;
-  softDelete(userId: string, id: string): boolean;
-  markAllRead(userId: string): number;
-  getInboxItem(userId: string, id: string): InboxItem | null;
-  listDeliverableNotifications(userId: string, query: ParsedDeliveryQuery): DeliveryPage;
-  requireRequestUser(request: FastifyRequest, reply: FastifyReply): string | null;
+  listInbox(userId: string, options: { limit: number; cursor?: string; unreadOnly: boolean }): InboxPage | Promise<InboxPage>;
+  getUnreadCount(userId: string): number | Promise<number>;
+  markRead(userId: string, id: string): InboxItem | null | Promise<InboxItem | null>;
+  softDelete(userId: string, id: string): boolean | Promise<boolean>;
+  markAllRead(userId: string): number | Promise<number>;
+  getInboxItem(userId: string, id: string): InboxItem | null | Promise<InboxItem | null>;
+  listDeliverableNotifications(userId: string, query: ParsedDeliveryQuery): DeliveryPage | Promise<DeliveryPage>;
+  requireRequestUser(request: FastifyRequest, reply: FastifyReply): string | null | Promise<string | null>;
 }
 
 const DELIVERY_QUERY_FIELDS = new Set(["afterSequence", "limit", "since"]);
@@ -67,19 +67,19 @@ export async function registerApplicationInbox(app: FastifyInstance, host: Appli
   const { listInbox, getUnreadCount, markRead, softDelete, markAllRead, getInboxItem,
     listDeliverableNotifications, requireRequestUser } = host;
   app.get("/api/inbox/delivery", async (req, reply) => {
-    const userId = requireRequestUser(req, reply);
+    const userId = await requireRequestUser(req, reply);
     if (!userId) return;
 
     const query = parseDeliveryQuery(req.url);
     if (!query) {
       return reply.status(400).send({ success: false, error: "Invalid delivery query" });
     }
-    return { success: true, data: listDeliverableNotifications(userId, query) };
+    return { success: true, data: await listDeliverableNotifications(userId, query) };
   });
 
   // GET /api/inbox?limit=&cursor=&unreadOnly=true — 分页查询
   app.get("/api/inbox", async (req, reply) => {
-    const userId = requireRequestUser(req, reply);
+    const userId = await requireRequestUser(req, reply);
     if (!userId) return;
 
     const { limit, cursor, unreadOnly } = req.query as {
@@ -87,7 +87,7 @@ export async function registerApplicationInbox(app: FastifyInstance, host: Appli
       cursor?: string;
       unreadOnly?: string;
     };
-    const page = listInbox(userId, {
+    const page = await listInbox(userId, {
       limit: limit ? parseInt(limit, 10) : 20,
       cursor: cursor || undefined,
       unreadOnly: unreadOnly === "true",
@@ -96,28 +96,28 @@ export async function registerApplicationInbox(app: FastifyInstance, host: Appli
   });
 
   app.get<{ Params: { id: string } }>("/api/inbox/:id", async (req, reply) => {
-    const userId = requireRequestUser(req, reply);
+    const userId = await requireRequestUser(req, reply);
     if (!userId) return;
-    const item = getInboxItem(userId, req.params.id);
+    const item = await getInboxItem(userId, req.params.id);
     if (!item) return reply.status(404).send({ success: false, error: "Notification not found" });
     return { success: true, data: item };
   });
 
   // GET /api/inbox/unread-count — 未读计数
   app.get("/api/inbox/unread-count", async (req, reply) => {
-    const userId = requireRequestUser(req, reply);
+    const userId = await requireRequestUser(req, reply);
     if (!userId) return;
 
-    return { success: true, data: { count: getUnreadCount(userId) } };
+    return { success: true, data: { count: await getUnreadCount(userId) } };
   });
 
   // PATCH /api/inbox/:id — 标记已读
   app.patch<{ Params: { id: string } }>("/api/inbox/:id", async (req, reply) => {
-    const userId = requireRequestUser(req, reply);
+    const userId = await requireRequestUser(req, reply);
     if (!userId) return;
 
     const { id } = req.params;
-    const updated = markRead(userId, id);
+    const updated = await markRead(userId, id);
     if (!updated) {
       return reply.status(404).send({ success: false, error: "Notification not found" });
     }
@@ -126,11 +126,11 @@ export async function registerApplicationInbox(app: FastifyInstance, host: Appli
 
   // DELETE /api/inbox/:id — 软删除
   app.delete<{ Params: { id: string } }>("/api/inbox/:id", async (req, reply) => {
-    const userId = requireRequestUser(req, reply);
+    const userId = await requireRequestUser(req, reply);
     if (!userId) return;
 
     const { id } = req.params;
-    const ok = softDelete(userId, id);
+    const ok = await softDelete(userId, id);
     if (!ok) {
       return reply.status(404).send({ success: false, error: "Notification not found" });
     }
@@ -139,10 +139,10 @@ export async function registerApplicationInbox(app: FastifyInstance, host: Appli
 
   // POST /api/inbox/read-all — 批量已读
   app.post("/api/inbox/read-all", async (req, reply) => {
-    const userId = requireRequestUser(req, reply);
+    const userId = await requireRequestUser(req, reply);
     if (!userId) return;
 
-    const updated = markAllRead(userId);
+    const updated = await markAllRead(userId);
     return { success: true, data: { updated } };
   });
 }

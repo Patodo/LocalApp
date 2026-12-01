@@ -84,13 +84,13 @@ export function shouldSendLegacyMissed(metadata: WsConnectionMetadata): boolean 
  */
 export interface WebSocketRoutesHost {
   connections: WsManager;
-  keyOwner(key: string): string | null;
-  unread(userId: string, limit: number): unknown[];
-  highWater(): number;
+  keyOwner(key: string): string | null | Promise<string | null>;
+  unread(userId: string, limit: number): unknown[] | Promise<unknown[]>;
+  highWater(): number | Promise<number>;
 }
 export async function registerWebSocket(app: FastifyInstance, host: WebSocketRoutesHost) {
   const { connections: wsManager, keyOwner: validateApiKey, unread: getUnreadInboxItems, highWater: getNotificationDeliveryHighWater } = host;
-  app.get("/api/ws", { websocket: true }, (connection: SocketStream, req) => {
+  app.get("/api/ws", { websocket: true }, async (connection: SocketStream, req) => {
     const socket = connection.socket;
     try {
       const auth = req.headers.authorization as string | undefined;
@@ -100,7 +100,7 @@ export async function registerWebSocket(app: FastifyInstance, host: WebSocketRou
         return;
       }
       const apiKey = auth.slice(7);
-      const userId = validateApiKey(apiKey);
+      const userId = await validateApiKey(apiKey);
       app.log.info({ userId: !!userId }, "WS api key validation result");
       if (!userId) {
         socket.close(4401, "Invalid API key");
@@ -108,21 +108,19 @@ export async function registerWebSocket(app: FastifyInstance, host: WebSocketRou
       }
 
       const metadata = parseWsConnectionMetadata(req.query);
-      wsManager.add(userId, socket, metadata);
+      if (socket.readyState !== socket.OPEN) return;
+      socket.on("close", () => wsManager.remove(userId, socket));
+      wsManager.add(userId, socket, metadata, false);
+      const latestSequence = await getNotificationDeliveryHighWater();
+      if (socket.readyState !== socket.OPEN) return;
 
       socket.send(JSON.stringify(buildWsReadyMessage(
         userId,
         metadata,
-        getNotificationDeliveryHighWater(),
+        latestSequence,
       )));
 
-      // 建链后推送未读通知摘要（仅 count；daemon 收到后调 inbox API 拉取详情）
-      if (shouldSendLegacyMissed(metadata)) {
-        const missed = getUnreadInboxItems(userId, 50);
-        if (missed.length > 0) {
-          socket.send(JSON.stringify({ type: "notify:missed", data: { count: missed.length } } satisfies WsMessage));
-        }
-      }
+      wsManager.markReady(socket);
 
       socket.on("message", (raw) => {
         try {
@@ -135,9 +133,14 @@ export async function registerWebSocket(app: FastifyInstance, host: WebSocketRou
         }
       });
 
-      socket.on("close", () => {
-        wsManager.remove(userId, socket);
-      });
+      // 建链后推送未读通知摘要（仅 count；daemon 收到后调 inbox API 拉取详情）
+      if (shouldSendLegacyMissed(metadata)) {
+        const missed = await getUnreadInboxItems(userId, 50);
+        if (socket.readyState === socket.OPEN && missed.length > 0) {
+          socket.send(JSON.stringify({ type: "notify:missed", data: { count: missed.length } } satisfies WsMessage));
+        }
+      }
+
     } catch (err: any) {
       app.log.error({ err }, "WS handler error");
       try { socket.close(4500, "Internal error"); } catch { /* ignore */ }

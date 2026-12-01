@@ -8,9 +8,12 @@ import {
 import { deleteAppObjects } from "../lib/s3-client.js";
 import { registerProfileRoutes, type ProfileHost } from "@localapp/dsh-multiuser/profile-routes";
 import { createAuthenticationHost } from "./auth.js";
-export function createProfileHost(app: FastifyInstance): ProfileHost {
-  return { ...createAuthenticationHost(app), dataDir: app.config.dataDir,
-    updateUserProfile, updateUserAvatar, listAllUsersBasic,
+import type { PostgresAuthStore } from "../lib/postgres-auth.js";
+export function createProfileHost(app: FastifyInstance, postgres?: PostgresAuthStore): ProfileHost {
+  return { ...createAuthenticationHost(app, postgres), dataDir: app.config.dataDir,
+    updateUserProfile: postgres?.updateUserProfile.bind(postgres) ?? updateUserProfile,
+    updateUserAvatar: postgres?.updateUserAvatar.bind(postgres) ?? updateUserAvatar,
+    listAllUsersBasic: postgres?.listAllUsersBasic.bind(postgres) ?? listAllUsersBasic,
     file: req => req.file(),
   };
 }

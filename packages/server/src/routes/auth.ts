@@ -4,16 +4,24 @@ import { registerAuthenticationRoutes, type AuthenticationHost } from "@localapp
 import { VERIFICATION_ME_COOKIE } from "../lib/verification-sessions.js";
 import { findUserByName, findUserById, updateUserPasswordAndRevokeSessions, validateApiKey } from "../lib/meta-sqlite.js";
 import { clearAuthSessionCookie, createAuthSessionForUserVersion, revokeAuthSession, setAuthSessionCookie } from "../lib/auth-sessions.js";
+import type { PostgresAuthStore } from "../lib/postgres-auth.js";
 
-export function createAuthenticationHost(app: FastifyInstance): AuthenticationHost {
+export function createAuthenticationHost(app: FastifyInstance, postgres?: PostgresAuthStore): AuthenticationHost {
   return {
-    findUserByName, findUserById, updateUserPasswordAndRevokeSessions,
-    createAuthSessionForUserVersion, setAuthSessionCookie, validateApiKey,
+    findUserByName: postgres?.findUserByName.bind(postgres) ?? findUserByName,
+    findUserById: postgres?.findUserById.bind(postgres) ?? findUserById,
+    updateUserPasswordAndRevokeSessions: postgres?.updateUserPasswordAndRevokeSessions.bind(postgres) ?? updateUserPasswordAndRevokeSessions,
+    createAuthSessionForUserVersion: postgres?.createAuthSessionForUserVersion.bind(postgres) ?? createAuthSessionForUserVersion,
+    setAuthSessionCookie,
+    validateApiKey: postgres?.validateApiKey.bind(postgres) ?? validateApiKey,
     comparePassword: (password, hash) => bcrypt.compare(password, hash),
     hashPassword: (password, rounds) => bcrypt.hash(password, rounds),
     visitorId: req => req.visitorId,
-    logout(req, reply) {
-      if (req.authSessionTokenHash) revokeAuthSession(req.authSessionTokenHash);
+    async logout(req, reply) {
+      if (req.authSessionTokenHash) {
+        if (postgres) await postgres.revokeAuthSession(req.authSessionTokenHash);
+        else revokeAuthSession(req.authSessionTokenHash);
+      }
       clearAuthSessionCookie(req, reply);
     },
     verificationUser(req) {

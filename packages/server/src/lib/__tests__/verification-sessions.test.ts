@@ -11,6 +11,32 @@ describe("VerificationSessionStore startup cleanup", () => {
     for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
   });
 
+  it("uses a separate PostgreSQL identity and disposes it after reporting", async () => {
+    const parent = path.resolve(__dirname, "../../../../../tmp/platform-development");
+    fs.mkdirSync(parent, { recursive: true });
+    const dataDir = fs.mkdtempSync(path.join(parent, "pg-verification-"));
+    roots.push(dataDir);
+    const created: string[] = [];
+    const disposed: string[] = [];
+    const store = new VerificationSessionStore(dataDir, {
+      applies: () => true,
+      create: async (_input, temporaryOwner) => { created.push(temporaryOwner); },
+      dispose: async (temporaryOwner) => { disposed.push(temporaryOwner); },
+    });
+    store.initialize();
+    const input = { owner: "owner", app: "demo", version: 1, identity: "member" as const, pageDir: path.join(dataDir, "owner", "demo") };
+    const first = await store.create(input);
+    const second = await store.create(input);
+    const { context, cookieToken } = store.exchange(first.openToken);
+    expect(created).toEqual([first.postgresOwner, second.postgresOwner]);
+    expect(first.postgresOwner).not.toBe(second.postgresOwner);
+    expect(fs.existsSync(first.databasePath)).toBe(false);
+    expect(store.resolve(cookieToken, "another", "demo")).toBeNull();
+    store.report(context, { status: "passed", checks: [] });
+    expect(disposed).toEqual([first.postgresOwner]);
+    expect(store.resolve(cookieToken, "owner", "demo")).toBeNull();
+  });
+
   it("removes database copies left by a previous server process", () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "localapp-verification-store-"));
     roots.push(dataDir);

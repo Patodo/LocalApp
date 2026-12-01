@@ -3,13 +3,14 @@ import { inspectAppPackage } from "@localapp/app-foundation/app-package";
 import fs, { createReadStream } from "node:fs";
 import path from "node:path";
 import { getPageDir, readPageMeta, type PageMeta } from "./page-storage.cjs";
-import { checkPageAccess } from "./access-control.cjs";
+import { checkPageAccessAsync } from "./access-control.cjs";
 import { isAppOffline } from "./app-lifecycle.cjs";
 
 export interface ApplicationResourcesHost {
   dataDir(request: FastifyRequest): string;
   visitorId(request: FastifyRequest): string | null | undefined;
-  validateApiKey(key: string): string | null;
+  validateApiKey(key: string): string | null | Promise<string | null>;
+  apiKeyVisitor?(request: FastifyRequest): Promise<{ id: string | null } | null>;
   verification(request: FastifyRequest, owner: string, name: string): { actorId: string; version: number } | null | undefined;
   handleApi(request: FastifyRequest, reply: FastifyReply, meta: PageMeta, owner: string, name: string, restPath: string): unknown;
 }
@@ -65,7 +66,7 @@ export async function registerApplicationResources(app: FastifyInstance, host: A
       const meta = readPageMeta(data, owner, name);
       if (!meta || isAppOffline(meta)) return reply.code(404).send({ error: "Application unavailable" });
       const visitor = host.visitorId(req);
-      if (!checkPageAccess(meta.pageAccess, visitor, meta.userId)) {
+      if (!await checkPageAccessAsync(meta.pageAccess, visitor, meta.userId)) {
         return reply.code(visitor ? 403 : 401).send({ error: "Application access required" });
       }
       const page = getPageDir(data, owner, name);
@@ -111,7 +112,7 @@ export async function registerApplicationResources(app: FastifyInstance, host: A
 
       const verification = host.verification(req, userId, name);
       const visitorId = verification?.actorId ?? host.visitorId(req);
-      if (!verification && !checkPageAccess(meta.pageAccess, visitorId, meta.userId)) {
+      if (!verification && !await checkPageAccessAsync(meta.pageAccess, visitorId, meta.userId)) {
         if (!visitorId) return reply.status(401).send({ success: false, error: "Authentication required" });
         return reply.status(403).send({ success: false, error: "Access denied" });
       }
@@ -147,12 +148,16 @@ export async function registerApplicationResources(app: FastifyInstance, host: A
       const isDesktopActionCreation = restPath === "api/desktop-actions" && req.method === "POST";
       const isDeviceActionCreation = restPath === "api/device-actions" && req.method === "POST";
       const actionApiKey = isDesktopActionCreation || isDeviceActionCreation ? req.headers["x-api-key"] : undefined;
-      const pageVisitorId = verification?.actorId ?? (typeof actionApiKey === "string"
-        ? host.validateApiKey(actionApiKey)
+      let pageVisitorId = verification?.actorId ?? (typeof actionApiKey === "string"
+        ? await host.validateApiKey(actionApiKey)
         : host.visitorId(req));
+      if (!pageVisitorId && host.apiKeyVisitor && !verification && req.method === "POST" &&
+          (restPath.startsWith("api/queries/") || restPath.startsWith("api/mutations/"))) {
+        pageVisitorId = (await host.apiKeyVisitor(req))?.id;
+      }
 
       // Page-level access control
-      if (!verification && !checkPageAccess(meta.pageAccess, pageVisitorId, meta.userId)) {
+      if (!verification && !await checkPageAccessAsync(meta.pageAccess, pageVisitorId, meta.userId)) {
         if (!pageVisitorId) return reply.status(401).send({ success: false, error: "Authentication required" });
         return reply.status(403).send({ success: false, error: "Access denied" });
       }

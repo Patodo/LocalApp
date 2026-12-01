@@ -1,3 +1,4 @@
+import { assertAppDataWritable } from "@localapp/app-foundation/app-data-maintenance";
 import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
 import { readPageMeta, writePageMeta, getPageDir } from "./page-storage.cjs";
 import type { PageMeta } from "./page-storage.cjs";
@@ -111,6 +112,8 @@ export async function registerApplicationSettings(app: FastifyInstance, host: Ap
         );
       }
 
+      try { assertAppDataWritable(owned.pageDir); }
+      catch { return applicationSettingsError(reply,409,"APP_DATA_MAINTENANCE","Application data is temporarily under maintenance"); }
       const current = readManifestState(owned.pageDir, owned.meta);
       writePlatformManifest(owned.pageDir, {
         ...current.platformManifest,

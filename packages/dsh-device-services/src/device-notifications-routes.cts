@@ -8,8 +8,8 @@ import {
 
 export interface DeviceNotificationRoutesHost {
   config: { notificationControlToken?: string; publicUrl?: string; listenHost: string };
-  requireUser(request: FastifyRequest, reply: FastifyReply): string | null;
-  userRole(userId: string): string | null;
+  requireUser(request: FastifyRequest, reply: FastifyReply): string | null | Promise<string | null>;
+  userRole(userId: string): string | null | Promise<string | null>;
   publicOrigin(request: FastifyRequest): string | null;
 }
 export function parseDeviceNotificationJson(raw: string): unknown {
@@ -23,7 +23,13 @@ export function parseDeviceNotificationJson(raw: string): unknown {
   return JSON.parse(raw) as unknown;
 }
 
-export async function registerDeviceNotifications(app: FastifyInstance, store: DeviceNotificationSourceStore, host: DeviceNotificationRoutesHost): Promise<void> {
+type DeviceNotificationRoutesStore = {
+  [K in keyof DeviceNotificationSourceStore]:
+    (...args: Parameters<DeviceNotificationSourceStore[K]>) =>
+      ReturnType<DeviceNotificationSourceStore[K]> | Promise<Awaited<ReturnType<DeviceNotificationSourceStore[K]>>>;
+};
+
+export async function registerDeviceNotifications(app: FastifyInstance, store: DeviceNotificationRoutesStore, host: DeviceNotificationRoutesHost): Promise<void> {
   const { requireUser: requireRequestUser, userRole: getUserRole, publicOrigin: requestPublicOrigin } = host;
 const TOKEN_HEADER = "x-localapp-notification-control";
 const SOURCE_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -33,62 +39,62 @@ const MAX_LONG_POLL_MS = 30_000;
   const controlToken = host.config.notificationControlToken ?? "";
 
   app.get("/api/device-notifications", async (req, reply) => {
-    const userId = requireRequestUser(req, reply);
+    const userId = await requireRequestUser(req, reply);
     if (!userId) return;
     noStore(reply);
     return stateResponse(store, userId, Boolean(controlToken));
   });
 
   app.get("/api/device-notifications/settings", async (req, reply) => {
-    const userId = requireRequestUser(req, reply);
+    const userId = await requireRequestUser(req, reply);
     if (!userId) return;
     noStore(reply);
-    return { success: true, data: { deviceIntegration: { available: Boolean(controlToken) }, ...store.controlState(userId) } };
+    return { success: true, data: { deviceIntegration: { available: Boolean(controlToken) }, ...(await store.controlState(userId)) } };
   });
 
   app.put("/api/device-notifications/settings", { bodyLimit: 8 * 1024 }, async (req, reply) => {
-    const userId = requireRequestUser(req, reply);
+    const userId = await requireRequestUser(req, reply);
     if (!userId || !requireSameOriginMutation(req, reply)) return;
     if (!controlToken) return capabilityUnavailable(reply);
     const input = parseSettingsBody(req.body, reply);
     if (!input) return;
     try {
-      const data = store.updateDisplaySettings({ ownerUserId: userId, expectedGeneration: input.generation, settings: input.settings });
+      const data = await store.updateDisplaySettings({ ownerUserId: userId, expectedGeneration: input.generation, settings: input.settings });
       noStore(reply);
       return { success: true, data };
     } catch (error) { return storeError(reply, error); }
   });
 
   app.post("/api/device-notifications/test", { bodyLimit: 4 * 1024 }, async (req, reply) => {
-    const userId = requireRequestUser(req, reply);
+    const userId = await requireRequestUser(req, reply);
     if (!userId || !requireSameOriginMutation(req, reply)) return;
     if (!controlToken) return capabilityUnavailable(reply);
     const input = parseGenerationBody(req.body, reply);
     if (!input) return;
     try {
       noStore(reply);
-      return reply.status(202).send({ success: true, data: store.createTestCommand({ ownerUserId: userId, expectedGeneration: input.generation }) });
+      return reply.status(202).send({ success: true, data: await store.createTestCommand({ ownerUserId: userId, expectedGeneration: input.generation }) });
     } catch (error) { return storeError(reply, error); }
   });
 
   app.get<{ Params: { id: string } }>("/api/device-notifications/:id", async (req, reply) => {
-    const userId = requireRequestUser(req, reply);
+    const userId = await requireRequestUser(req, reply);
     if (!userId) return;
     noStore(reply);
     if (!validSourceId(req.params.id)) return sendError(reply, 404, "DEVICE_NOTIFICATION_SOURCE_NOT_FOUND", "Notification source not found");
-    const source = store.getPublic(userId, req.params.id);
+    const source = await store.getPublic(userId, req.params.id);
     if (!source) return sendError(reply, 404, "DEVICE_NOTIFICATION_SOURCE_NOT_FOUND", "Notification source not found");
-    return { success: true, data: { deviceIntegration: { available: Boolean(controlToken) }, generation: store.generation(), source } };
+    return { success: true, data: { deviceIntegration: { available: Boolean(controlToken) }, generation: await store.generation(), source } };
   });
 
   app.post("/api/device-notifications/local/enable", { bodyLimit: 8 * 1024 }, async (req, reply) => {
-    const userId = requireRequestUser(req, reply);
+    const userId = await requireRequestUser(req, reply);
     if (!userId || !requireSameOriginMutation(req, reply)) return;
     if (!controlToken) return capabilityUnavailable(reply);
     const input = parseEnableBody(req.body, reply);
     if (!input) return;
     try {
-      const result = store.enableLocal({
+      const result = await store.enableLocal({
         ownerUserId: userId,
         sourceOrigin: canonicalServerOrigin(req),
         sourceLabel: input.label,
@@ -102,15 +108,15 @@ const MAX_LONG_POLL_MS = 30_000;
   });
 
   app.post<{ Params: { peerId: string } }>("/api/device-notifications/peers/:peerId/enable", { bodyLimit: 8 * 1024 }, async (req, reply) => {
-    const userId = requireRequestUser(req, reply);
+    const userId = await requireRequestUser(req, reply);
     if (!userId || !requireSameOriginMutation(req, reply)) return;
     if (!controlToken) return capabilityUnavailable(reply);
-    if (getUserRole(userId) !== "admin") return sendError(reply, 403, "DEVICE_NOTIFICATION_LOCAL_ADMIN_REQUIRED", "Local administrator required");
+    if (await getUserRole(userId) !== "admin") return sendError(reply, 403, "DEVICE_NOTIFICATION_LOCAL_ADMIN_REQUIRED", "Local administrator required");
     if (!validSourceId(req.params.peerId)) return sendError(reply, 404, "DEVICE_NOTIFICATION_PEER_NOT_FOUND", "Verified peer not found");
     const input = parseEnableBody(req.body, reply);
     if (!input) return;
     try {
-      const result = store.enablePeer({ ownerUserId: userId, peerId: req.params.peerId, sourceLabel: input.label, expectedGeneration: input.generation });
+      const result = await store.enablePeer({ ownerUserId: userId, peerId: req.params.peerId, sourceLabel: input.label, expectedGeneration: input.generation });
       noStore(reply);
       return { success: true, data: result };
     } catch (error) {
@@ -119,13 +125,13 @@ const MAX_LONG_POLL_MS = 30_000;
   });
 
   app.post<{ Params: { id: string } }>("/api/device-notifications/:id/disable", { bodyLimit: 4 * 1024 }, async (req, reply) => {
-    const userId = requireRequestUser(req, reply);
+    const userId = await requireRequestUser(req, reply);
     if (!userId || !requireSameOriginMutation(req, reply)) return;
     if (!validSourceId(req.params.id)) return sendError(reply, 404, "DEVICE_NOTIFICATION_SOURCE_NOT_FOUND", "Notification source not found");
     const input = parseGenerationBody(req.body, reply);
     if (!input) return;
     try {
-      const result = store.disable({ ownerUserId: userId, sourceId: req.params.id, expectedGeneration: input.generation });
+      const result = await store.disable({ ownerUserId: userId, sourceId: req.params.id, expectedGeneration: input.generation });
       noStore(reply);
       return { success: true, data: result };
     } catch (error) {
@@ -152,14 +158,14 @@ const MAX_LONG_POLL_MS = 30_000;
       req.raw.once("close", cancel);
       try { await store.waitForGeneration(generation, waitMs, controller.signal); } finally { req.raw.off("close", cancel); }
     }
-    return { success: true, data: store.snapshot() };
+    return { success: true, data: await store.snapshot() };
   });
 
   app.get("/api/internal/device-notifications/control", async (req, reply) => {
     noStore(reply);
     if (!isLoopback(req)) return sendError(reply, 403, "DEVICE_NOTIFICATION_LOOPBACK_REQUIRED", "Loopback connection required");
     if (!hasControlToken(req, controlToken)) return sendError(reply, 401, "DEVICE_NOTIFICATION_CONTROL_TOKEN_INVALID", "Notification control token is invalid");
-    const state = store.controlState("");
+    const state = await store.controlState("");
     return { success: true, data: { generation: state.generation, settings: state.settings } };
   });
 
@@ -171,7 +177,7 @@ const MAX_LONG_POLL_MS = 30_000;
     const input = parseStatusBody(req.body, reply);
     if (!input) return;
     try {
-      return { success: true, data: { source: store.reportStatus(req.params.id, input) } };
+      return { success: true, data: { source: await store.reportStatus(req.params.id, input) } };
     } catch (error) {
       return storeError(reply, error);
     }
@@ -181,7 +187,7 @@ const MAX_LONG_POLL_MS = 30_000;
     noStore(reply);
     if (!isLoopback(req)) return sendError(reply, 403, "DEVICE_NOTIFICATION_LOOPBACK_REQUIRED", "Loopback connection required");
     if (!hasControlToken(req, controlToken)) return sendError(reply, 401, "DEVICE_NOTIFICATION_CONTROL_TOKEN_INVALID", "Notification control token is invalid");
-    return { success: true, data: { command: store.claimTestCommand() } };
+    return { success: true, data: { command: await store.claimTestCommand() } };
   });
 
   app.post("/api/internal/device-notifications/native-status", { bodyLimit: 4 * 1024 }, async (req, reply) => {
@@ -190,7 +196,7 @@ const MAX_LONG_POLL_MS = 30_000;
     if (!hasControlToken(req, controlToken)) return sendError(reply, 401, "DEVICE_NOTIFICATION_CONTROL_TOKEN_INVALID", "Notification control token is invalid");
     const input = parseNativeStatusBody(req.body, reply);
     if (!input) return;
-    return { success: true, data: store.reportNativeStatus(input) };
+    return { success: true, data: await store.reportNativeStatus(input) };
   });
 
   app.post<{ Params: { id: string } }>("/api/internal/device-notifications/test/:id/complete", { bodyLimit: 4 * 1024 }, async (req, reply) => {
@@ -200,18 +206,18 @@ const MAX_LONG_POLL_MS = 30_000;
     if (!validSourceId(req.params.id)) return sendError(reply, 404, "DEVICE_NOTIFICATION_TEST_NOT_FOUND", "Notification test command not found");
     const input = parseTestCompletionBody(req.body, reply);
     if (!input) return;
-    try { return { success: true, data: store.completeTestCommand({ id: req.params.id, ...input }) }; }
+    try { return { success: true, data: await store.completeTestCommand({ id: req.params.id, ...input }) }; }
     catch (error) { return storeError(reply, error); }
   });
 
-function stateResponse(store: DeviceNotificationSourceStore, userId: string, available: boolean) {
+async function stateResponse(store: DeviceNotificationRoutesStore, userId: string, available: boolean) {
   return {
     success: true,
     data: {
       deviceIntegration: { available },
-      generation: store.generation(),
-      sources: store.listPublic(userId),
-      availablePeers: getUserRole(userId) === "admin" ? store.listPeerCandidates(userId) : [],
+      generation: await store.generation(),
+      sources: await store.listPublic(userId),
+      availablePeers: await getUserRole(userId) === "admin" ? await store.listPeerCandidates(userId) : [],
     },
   };
 }

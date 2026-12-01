@@ -4,12 +4,13 @@ import fs from "node:fs";
 import {exportDatabaseSnapshot,evictConnectionForDbPath} from "./app-db.cjs";
 import { getPageDir, readPageMeta } from "./page-storage.cjs";
 import { matchAppApiRoute } from "./app-api-contract.cjs";
-import { loadBackendContract, loadDefaultBackendContract } from "./backend-contract.cjs";
+import { loadBackendContract, loadDefaultBackendContract, type NamedSqlPostgresExecutor } from "./backend-contract.cjs";
 import { createAppNamedSqlRuntime, classifyAppRuntimeError } from "./app-runtime.cjs";
 import type { VisitorContext } from "./record-access.cjs";
 
 export interface ApplicationRequestContext {
   visitor: VisitorContext;
+  postgres?: NamedSqlPostgresExecutor;
   verification?: { version: number; databasePath: string } | null;
   now?: string;
   previewData?: {databasePath:string;ownerId:string;readSource:"test"|"production";writeSource:"test"|"production"};
@@ -67,7 +68,7 @@ export async function handleApplicationData(
           : loadDefaultBackendContract(pageDir, { allowDisabledHostedActions: true });
       }
       let databasePath = context.verification?.databasePath ?? pageDir;
-      if (selectedProduction) {
+      if (selectedProduction && !context.postgres) {
         if (!fs.existsSync(selectedProduction.databasePath))
           return reply.status(404).send({success:false,error:"生产数据库不存在"});
         if (appRoute.kind !== "named-query") databasePath = selectedProduction.databasePath;
@@ -80,14 +81,16 @@ export async function handleApplicationData(
       const runtime = createAppNamedSqlRuntime({
         contract,
         dbPath: databasePath,
+        postgres: context.postgres,
         context: () => ({
-          visitorId: production?.ownerId ?? selectedProduction?.ownerId ?? visitor.id,
+          visitorId: selectedProduction?.ownerId ?? (context.postgres ? visitor.id : production?.ownerId ?? visitor.id),
           ownerId: production?.ownerId ?? selectedProduction?.ownerId ?? userId,
           now: new Date(context.now ?? Date.now()),
         }),
       });
       const result = await runtime.execute(appRoute, req.body);
-      const sourcePrefix = selectedProduction ? `/serve/${selectedProduction.ownerId}/${pageName}/api/content/` : null;
+      const contentOwner = selectedProduction?.ownerId ?? (context.postgres ? production?.ownerId : undefined);
+      const sourcePrefix = contentOwner ? `/serve/${contentOwner}/${pageName}/api/content/` : null;
       const rewriteContent = (value: unknown): unknown => {
         if (typeof value === "string" && sourcePrefix && value.startsWith(sourcePrefix))
           return `/serve/${userId}/${pageName}/api/content/` + value.slice(sourcePrefix.length);

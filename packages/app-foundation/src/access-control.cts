@@ -1,8 +1,34 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { AccessLevel, PageAccess, RouteAccess, ManifestDbAccess, NotifyPermission } from "./models.cjs";
 import { getConnection, getDbPath } from "./app-db.cjs";
 import { validateNotifyPermissionConfig, buildPermissionSql } from "./notify-permission-sql.cjs";
 
 type GroupMembershipResolver = (userId: string, groupName: string) => boolean;
+type AsyncGroupMembershipResolver = (userId: string, groupNames: string[]) => Promise<boolean>;
+const requestMembership = new AsyncLocalStorage<AsyncGroupMembershipResolver>();
+
+export function withGroupMembershipResolver<T>(resolver: AsyncGroupMembershipResolver, run: () => T): T {
+  return requestMembership.run(resolver, run);
+}
+
+export async function checkAccessAsync(
+  level: AccessLevel,
+  visitorId: string | null | undefined,
+  ownerId: string,
+  acl?: string[],
+): Promise<boolean> {
+  const resolver = requestMembership.getStore();
+  if (!resolver || level !== "acl" || !visitorId || visitorId === ownerId) {
+    return checkAccess(level, visitorId, ownerId, acl);
+  }
+  if (acl?.some(entry => !entry.startsWith("group:") && entry === visitorId)) return true;
+  const groups = acl?.filter(entry => entry.startsWith("group:")).map(entry => entry.slice(6)) ?? [];
+  return groups.length > 0 && resolver(visitorId, groups);
+}
+
+export function checkPageAccessAsync(pageAccess: PageAccess | undefined, visitorId: string | null | undefined, ownerId: string): Promise<boolean> {
+  return checkAccessAsync(pageAccess?.level ?? "public", visitorId, ownerId, pageAccess?.acl);
+}
 
 let groupMembershipResolver: GroupMembershipResolver | null = null;
 
@@ -32,7 +58,7 @@ function resolveAcl(visitorId: string, acl: string[] | undefined): boolean {
   for (const entry of acl) {
     if (entry.startsWith("group:")) {
       const groupName = entry.slice(6);
-      if (groupMembershipResolver?.(visitorId, groupName)) return true;
+      if (!requestMembership.getStore() && groupMembershipResolver?.(visitorId, groupName)) return true;
     } else {
       if (entry === visitorId) return true;
     }

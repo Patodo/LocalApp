@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import type { createDeviceActionStore } from "@localapp/dsh-device-services/desktop-actions-db";
+import type { AsyncDeviceActionStore } from "@localapp/dsh-device-services/desktop-actions-db";
 import { DESKTOP_ACTION_CLEANUP_INTERVAL_MS as DEVICE_ACTION_CLEANUP_INTERVAL_MS, DESKTOP_ACTION_ERROR_MAX_BYTES as DEVICE_ACTION_ERROR_MAX_BYTES, DESKTOP_ACTION_RESULT_MAX_BYTES as DEVICE_ACTION_RESULT_MAX_BYTES, DESKTOP_ACTION_TERMINAL_RETENTION_MS as DEVICE_ACTION_TERMINAL_RETENTION_MS, type DesktopActionSnapshot as DeviceActionSnapshot, type DesktopActionStatus as DeviceActionStatus } from "@localapp/dsh-device-services/desktop-actions-db";
 import { canonicalizeDeviceActionRequest, DEVICE_ACTION_PROTOCOL_VERSION, type DeviceActionRequest } from "@localapp/dsh-device-services/device-action-types";
 import { createDeviceActivationUrl, parseDeviceActivationTicket } from "@localapp/dsh-device-services/device-action-ticket";
@@ -9,11 +9,11 @@ export interface DeviceActionsHost {
   isActive?(): boolean;
   onStop?(cleanup: () => void): void;
   config: { publicUrl?: string; listenHost: string; deviceControlToken?: string };
-  store: ReturnType<typeof createDeviceActionStore>;
+  store: AsyncDeviceActionStore;
   visitor(request: FastifyRequest): string | null | undefined;
   requireUser(request: FastifyRequest, reply: FastifyReply): string | null;
-  keyOwner(key: string): string | null;
-  user(userId: string): { displayName: string | null } | null;
+  keyOwner(key: string): string | null | Promise<string | null>;
+  user(userId: string): { displayName: string | null } | null | Promise<{ displayName: string | null } | null>;
   guardTimer(label: string, callback: () => unknown): () => void;
 }
 export function createDeviceActionRoutes(host: DeviceActionsHost) {
@@ -49,9 +49,9 @@ function validInstallationId(value: unknown): value is string {
   return typeof value === "string" && value.length <= MAX_INSTALLATION_ID_LENGTH && INSTALLATION_ID_PATTERN.test(value);
 }
 
-function requireApiKeyUser(req: FastifyRequest, reply: FastifyReply): string | null {
+async function requireApiKeyUser(req: FastifyRequest, reply: FastifyReply): Promise<string | null> {
   const apiKey = req.headers["x-api-key"];
-  const userId = typeof apiKey === "string" ? validateApiKey(apiKey) : null;
+  const userId = typeof apiKey === "string" ? await validateApiKey(apiKey) : null;
   if (!userId) {
     sendError(reply, 401, "DEVICE_ACTION_API_KEY_REQUIRED", "API key required");
     return null;
@@ -108,7 +108,7 @@ async function handleDeviceActionCreation(
   const isDevelopmentCreation = typeof apiKey === "string";
   let userId: string;
   if (isDevelopmentCreation) {
-    const apiKeyUserId = validateApiKey(apiKey);
+    const apiKeyUserId = await validateApiKey(apiKey);
     if (!apiKeyUserId) return sendError(reply, 401, "DEVICE_ACTION_INVALID_API_KEY", "Invalid API key");
     if (apiKeyUserId !== appOwner) return sendError(reply, 403, "DEVICE_ACTION_APP_OWNER_REQUIRED", "Only the app owner may create a development action");
     userId = apiKeyUserId;
@@ -123,9 +123,9 @@ async function handleDeviceActionCreation(
   try {
     const request = canonicalizeDeviceActionRequest(req.body) as DeviceActionRequest;
     const publisher = isDevelopmentCreation ? { userId: appOwner } : resolveVersionPublisher(meta, meta.currentVersion);
-    const publisherDisplayName = publisher.displayName ?? findUserById(publisher.userId)?.displayName ?? null;
+    const publisherDisplayName = publisher.displayName ?? (await findUserById(publisher.userId))?.displayName ?? null;
     const sourceOrigin = canonicalServerOrigin(req);
-    const action = createDeviceAction({
+    const action = await createDeviceAction({
       userId,
       serverOrigin: sourceOrigin,
       appOwner,
@@ -187,7 +187,7 @@ async function register(app: FastifyInstance) {
     if (host.isActive?.() === false) return reply.code(503).send({ success: false, error: "Application platform plugin is stopped" });
   });
   const cleanup = () => cleanupDeviceActions(new Date(Date.now() - DEVICE_ACTION_TERMINAL_RETENTION_MS));
-  cleanup();
+  await cleanup();
   const cleanupTimer = setInterval(guardTimerCallback("device action cleanup", cleanup), DEVICE_ACTION_CLEANUP_INTERVAL_MS);
   cleanupTimer.unref();
   host.onStop?.(() => clearInterval(cleanupTimer));
@@ -199,10 +199,10 @@ async function register(app: FastifyInstance) {
   }));
 
   app.get("/api/device-actions/pending", async (req, reply) => {
-    const userId = requireApiKeyUser(req, reply);
+    const userId = await requireApiKeyUser(req, reply);
     if (!userId) return;
     reply.header("Cache-Control", "no-store");
-    return { success: true, data: listPendingDeviceActions(userId) };
+    return { success: true, data: await listPendingDeviceActions(userId) };
   });
 
   app.post<{ Params: { id: string } }>("/api/device-actions/:id/claim", { bodyLimit: 32 * 1024 }, async (req, reply) => {
@@ -218,7 +218,7 @@ async function register(app: FastifyInstance) {
       const { installationId: _installationId, ...ticketInput } = input;
       ticket = parseDeviceActivationTicket(ticketInput);
     } catch { return sendError(reply, 404, "DEVICE_ACTION_NOT_FOUND", "Device action not found"); }
-    const result = claimDeviceAction(ticket.actionId, ticket.nonce, input.installationId, ticket.sourceOrigin);
+    const result = await claimDeviceAction(ticket.actionId, ticket.nonce, input.installationId, ticket.sourceOrigin);
     if (result.outcome !== "claimed") {
       if (result.outcome === "expired") return sendError(reply, 410, "DEVICE_ACTION_EXPIRED", "Device action expired");
       if (result.outcome === "conflict") return sendError(reply, 409, "DEVICE_ACTION_CLAIM_CONFLICT", "Device action already claimed");
@@ -239,7 +239,7 @@ async function register(app: FastifyInstance) {
       return sendError(reply, 400, "DEVICE_ACTION_INVALID_STATUS");
     }
     try {
-      const transition = transitionDeviceAction({
+      const transition = await transitionDeviceAction({
         id: req.params.id,
         callbackToken: input.callbackToken,
         installationId: input.installationId,
@@ -263,7 +263,7 @@ async function register(app: FastifyInstance) {
   app.get<{ Params: { id: string } }>("/api/device-actions/:id/events", async (req, reply) => {
     const userId = requireRequestUser(req, reply);
     if (!userId || !validRequestId(req.params.id)) return;
-    const initial = getDeviceActionSnapshot(userId, req.params.id);
+    const initial = await getDeviceActionSnapshot(userId, req.params.id);
     if (!initial) return sendError(reply, 404, "DEVICE_ACTION_NOT_FOUND", "Device action not found");
     let lastEventKey = "";
     const client: DeviceActionSseClient = {
@@ -281,8 +281,8 @@ async function register(app: FastifyInstance) {
     reply.raw.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-store, no-transform", Connection: "keep-alive", "X-Accel-Buffering": "no" });
     sseClients.add(client);
     client.write(initial);
-    const heartbeat = setInterval(guardTimerCallback("device action heartbeat", () => {
-      const snapshot = getDeviceActionSnapshot(userId, req.params.id);
+    const heartbeat = setInterval(guardTimerCallback("device action heartbeat", async () => {
+      const snapshot = await getDeviceActionSnapshot(userId, req.params.id);
       if (snapshot) client.write(snapshot);
       reply.raw.write(": heartbeat\n\n");
     }), 15_000);
@@ -306,7 +306,7 @@ async function register(app: FastifyInstance) {
     const userId = requireRequestUser(req, reply);
     if (!userId || !validRequestId(req.params.id)) return;
     reply.header("Cache-Control", "no-store");
-    const snapshot = getDeviceActionSnapshot(userId, req.params.id);
+    const snapshot = await getDeviceActionSnapshot(userId, req.params.id);
     if (!snapshot) return sendError(reply, 404, "DEVICE_ACTION_NOT_FOUND", "Device action not found");
     return { success: true, data: snapshot };
   });

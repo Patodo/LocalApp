@@ -85,6 +85,14 @@
       "types": "./dist/models.d.cts",
       "default": "./dist/models.cjs"
     },
+    "./named-sql-postgres": {
+      "types": "./dist/named-sql-postgres.d.cts",
+      "default": "./dist/named-sql-postgres.cjs"
+    },
+    "./postgres-app-migrations": {
+      "types": "./dist/postgres-app-migrations.d.cts",
+      "default": "./dist/postgres-app-migrations.cjs"
+    },
     "./notify-config": {
       "types": "./dist/notify-config.d.cts",
       "default": "./dist/notify-config.cjs"
@@ -122,28 +130,30 @@
     "build": "tsc"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "3.1053.0",
     "@localapp/dsh-multiuser": "workspace:*",
+    "archiver": "8.0.0",
+    "pg": "^8.23.1",
+    "react": "^18.3.0",
     "sql.js": "^1.14.1",
     "yauzl": "3.4.0",
-    "archiver": "8.0.0",
-    "react": "^18.3.0",
-    "@aws-sdk/client-s3": "3.1053.0",
     "yjs": "^13.6.32"
   },
   "devDependencies": {
+    "@fastify/cookie": "^9.4.0",
+    "@fastify/multipart": "^8.1.0",
+    "@fastify/websocket": "^8.3.1",
+    "@localapp/sdk-agent": "workspace:*",
+    "@types/archiver": "8.0.0",
     "@types/node": "^25.9.1",
+    "@types/pg": "^8.23.1",
+    "@types/react": "18.3.29",
+    "@types/sql.js": "^1.4.11",
+    "@types/ws": "^8.18.1",
+    "@types/yauzl": "3.4.0",
+    "fastify": "^4.26.0",
     "rimraf": "^5.0.0",
     "typescript": "5.6.3",
-    "@types/sql.js": "^1.4.11",
-    "@types/yauzl": "3.4.0",
-    "@types/archiver": "8.0.0",
-    "fastify": "^4.26.0",
-    "@fastify/multipart": "^8.1.0",
-    "ws": "^8.21.0",
-    "@types/ws": "^8.18.1",
-    "@fastify/websocket": "^8.3.1",
-    "@fastify/cookie": "^9.4.0",
-    "@types/react": "18.3.29",
-    "@localapp/sdk-agent": "workspace:*"
+    "ws": "^8.21.0"
   }
 }

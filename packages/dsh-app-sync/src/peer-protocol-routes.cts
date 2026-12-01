@@ -1,9 +1,10 @@
+type PeerProtocolUser = { id: string; name: string; displayName: string | null };
 export interface PeerProtocolHost {
   dataDir?: string;
   desktopControlToken?: string;
   shadowSession?(apiKey: string, id: string, owner: string, name: string): { ticket: string; expiresIn: number };
-  keyOwner(key: string): string | null;
-  user(id: string): { id: string; name: string; displayName: string | null } | null;
+  keyOwner(key: string): string | null | Promise<string | null>;
+  user(id: string): PeerProtocolUser | null | Promise<PeerProtocolUser | null>;
 }
 import type { FastifyInstance } from "fastify";
 import { createReadStream } from "node:fs";
@@ -16,13 +17,13 @@ import { inspectAppPackage, MAX_APP_PACKAGE_BYTES } from "@localapp/app-foundati
 export const PEER_PROTOCOL_VERSION = 2;
 
 export async function registerPeerProtocol(app: FastifyInstance, host: PeerProtocolHost): Promise<void> {
-  function identify(authorization: unknown) {
+  async function identify(authorization: unknown) {
     const match = typeof authorization === "string" ? /^Bearer ([^\s]+)$/.exec(authorization) : null;
-    const userId = match ? host.keyOwner(match[1]) : null;
+    const userId = match ? await host.keyOwner(match[1]) : null;
     return userId ? host.user(userId) : null;
   }
   app.get("/api/peer/capabilities", async (req, reply) => {
-    const user = identify(req.headers.authorization);
+    const user = await identify(req.headers.authorization);
     if (!user) return reply.status(401).send({ success: false, error: "Authentication required" });
     return {
       success: true,
@@ -37,7 +38,7 @@ export async function registerPeerProtocol(app: FastifyInstance, host: PeerProto
   const dataDir = host.dataDir;
   if (!dataDir) return;
   app.get("/api/peer/apps", async (req, reply) => {
-    const user = identify(req.headers.authorization);
+    const user = await identify(req.headers.authorization);
     if (!user) return reply.code(401).send({ success: false, error: "Authentication required" });
     const dir = path.join(dataDir, user.id);
     const entries = await readdir(dir, { withFileTypes: true }).catch(error => {
@@ -55,7 +56,7 @@ export async function registerPeerProtocol(app: FastifyInstance, host: PeerProto
   app.post<{ Params: { name: string } }>("/api/peer/apps/:name/shadow-session", async (req, reply) => {
     reply.header("Cache-Control", "no-store");
     if (!host.shadowSession) return reply.code(404).send({ success: false });
-    const user = identify(req.headers.authorization);
+    const user = await identify(req.headers.authorization);
     if (!user) return reply.code(401).send({ success: false, error: "Authentication required" });
     const { name } = req.params;
     const meta = !validateName(name) && readPageMeta(dataDir, user.id, name);
@@ -66,7 +67,7 @@ export async function registerPeerProtocol(app: FastifyInstance, host: PeerProto
     return { success: true, data: host.shadowSession(apiKey, user.id, user.name, name) };
   });
   app.get<{ Params: { name: string }; Querystring: { digest?: string } }>("/api/peer/apps/:name/package", async (req, reply) => {
-    const user = identify(req.headers.authorization);
+    const user = await identify(req.headers.authorization);
     if (!user) return reply.code(401).send({ success: false, error: "Authentication required" });
     const { name } = req.params;
     const meta = !validateName(name) && readPageMeta(dataDir, user.id, name);

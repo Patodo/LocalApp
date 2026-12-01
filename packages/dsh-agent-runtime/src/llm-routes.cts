@@ -1,6 +1,6 @@
 import { FastifyInstance, type FastifyRequest } from "fastify";
 import type { AgentSettingsStore } from "@localapp/dsh-agent-settings/settings";
-export interface LlmRoutesHost { settings: Pick<AgentSettingsStore, "read">; userId(request: FastifyRequest): string; }
+export interface LlmRoutesHost { settings: Pick<AgentSettingsStore, "readAsync">; userId(request: FastifyRequest): string; }
 
 interface ChatMessage {
   role: string;
@@ -16,7 +16,7 @@ interface ChatRequest {
 export async function registerLlmRoutes(app: FastifyInstance, host: LlmRoutesHost) {
   const settings = host.settings;
   app.post<{ Body: ChatRequest }>("/api/llm/chat", async (req, reply) => {
-    const saved = settings.read(host.userId(req));
+    const saved = await settings.readAsync(host.userId(req));
     const provider = saved.providers.find((p) => p.id === saved.defaultProviderId);
     if (!provider) return reply.status(400).send({ success: false, error: "请先配置自己的模型供应商" });
     if (provider.protocol !== "openai-completions") return reply.status(400).send({ success: false, error: "此接口仅支持 Chat Completions，请使用 /api/agent/run" });

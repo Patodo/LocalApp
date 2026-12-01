@@ -5,7 +5,9 @@ export interface IdentityLookup {
   getUserRole(userId: string): string | null | undefined;
 }
 
-export interface AuthenticationRoutesHost extends IdentityLookup {
+export interface AuthenticationRoutesHost {
+  validateApiKey(key: string): ReturnType<IdentityLookup["validateApiKey"]> | Promise<ReturnType<IdentityLookup["validateApiKey"]>>;
+  getUserRole(userId: string): ReturnType<IdentityLookup["getUserRole"]> | Promise<ReturnType<IdentityLookup["getUserRole"]>>;
   visitorId(request: FastifyRequest): string | null | undefined;
   setUserId(request: FastifyRequest, userId: string): void;
 }
@@ -13,7 +15,9 @@ export interface AuthenticationRoutesHost extends IdentityLookup {
 export function registerUserAuthentication(app: FastifyInstance, host: AuthenticationRoutesHost): void {
   app.decorateRequest("userId", "");
   app.addHook("onRequest", async (request, reply) => {
-    const resolution = resolveRequestUser({ apiKey: request.headers["x-api-key"], visitorId: host.visitorId(request) }, host);
+    const apiKey = request.headers["x-api-key"];
+    const keyUser = typeof apiKey === "string" ? await host.validateApiKey(apiKey) : undefined;
+    const resolution = resolveRequestUser({ apiKey, visitorId: host.visitorId(request) }, { validateApiKey: () => keyUser });
     if (resolution.ok) { host.setUserId(request, resolution.userId); return; }
     return reply.status(401).send({ success: false, error: resolution.reason === "invalid-api-key" ? "Invalid API key" : "API key required" });
   });
@@ -21,7 +25,12 @@ export function registerUserAuthentication(app: FastifyInstance, host: Authentic
 
 export function registerAdministratorAuthentication(app: FastifyInstance, host: AuthenticationRoutesHost): void {
   app.addHook("onRequest", async (request, reply) => {
-    const resolution = resolveAdministrator({ apiKey: request.headers["x-api-key"], visitorId: host.visitorId(request) }, host);
+    const apiKey = request.headers["x-api-key"];
+    const visitorId = host.visitorId(request);
+    const keyUser = typeof apiKey === "string" && apiKey ? await host.validateApiKey(apiKey) : undefined;
+    const userId = keyUser || visitorId;
+    const role = userId ? await host.getUserRole(userId) : undefined;
+    const resolution = resolveAdministrator({ apiKey, visitorId }, { validateApiKey: () => keyUser, getUserRole: () => role });
     if (!resolution.ok) return reply.status(resolution.status).send({ success: false, error: resolution.error });
     host.setUserId(request, resolution.userId);
   });

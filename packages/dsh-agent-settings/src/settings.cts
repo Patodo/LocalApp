@@ -9,6 +9,12 @@ export interface SettingsPersistence {
   write(userId: string, value: string): void;
 }
 
+export interface AsyncSettingsPersistence {
+  users(): Promise<string[]>;
+  read(userId: string): Promise<string | undefined>;
+  write(userId: string, value: string): Promise<void>;
+}
+
 export const AGENT_CAPABILITIES = ["files", "terminal", "mcp", "skills", "subagents", "jobs", "web", "workflow", "schedule"] as const;
 export type AgentCapability = typeof AGENT_CAPABILITIES[number];
 export interface AgentProvider {
@@ -49,7 +55,7 @@ const validPreferenceId = (id: string) => id === "platform" || /^[a-zA-Z0-9_-]+\
 export class AgentSettingsStore {
   private readonly key: Buffer;
   readonly models: UserModelStore;
-  constructor(dataDir: string, private readonly persistence: SettingsPersistence, private readonly skillIds: readonly string[]) {
+  constructor(dataDir: string, private readonly persistence: SettingsPersistence | undefined, private readonly skillIds: readonly string[], private readonly asyncPersistence?: AsyncSettingsPersistence) {
     fs.mkdirSync(dataDir, { recursive: true });
     const keyPath = path.join(dataDir, ".agent-settings-key");
     try { fs.writeFileSync(keyPath, randomBytes(32), { flag: "wx", mode: 0o600 }); }
@@ -58,14 +64,38 @@ export class AgentSettingsStore {
     if (this.key.length !== 32) throw new Error("Invalid Agent settings encryption key");
     this.models = new UserModelStore(dataDir, user => this.readLegacy(user));
   }
-  users(): string[] { return this.persistence.users(); }
+  private synchronousPersistence(): SettingsPersistence {
+    if (!this.persistence) throw new Error("Agent settings require asynchronous access");
+    return this.persistence;
+  }
+  users(): string[] { return this.synchronousPersistence().users(); }
+  async usersAsync(): Promise<string[]> { return this.asyncPersistence ? this.asyncPersistence.users() : this.users(); }
+  async readAsync(userId: string): Promise<AgentSettings> {
+    if (!this.asyncPersistence) return this.read(userId);
+    return this.withModels(userId, this.decode(userId, await this.asyncPersistence.read(userId)));
+  }
+  async publicSettingsAsync(userId: string) {
+    return this.toPublicSettings(await this.readAsync(userId));
+  }
+  async writeAsync(userId: string, input: unknown) {
+    if (!this.asyncPersistence) return this.write(userId, input);
+    const value = this.validateUpdate(input, await this.readAsync(userId));
+    await this.asyncPersistence.write(userId, this.encode(userId, value));
+    this.models.updateLegacy(userId, value.providers, value.defaultProviderId);
+    return this.toPublicSettings(this.withModels(userId, value));
+  }
   read(userId: string): AgentSettings {
     const legacy = this.readLegacy(userId);
-    const model = this.models.read(userId);
+    return this.withModels(userId, legacy);
+  }
+  private withModels(userId: string, legacy: AgentSettings): AgentSettings {
+    const model = this.models.read(userId, legacy);
     return {...legacy, providers: this.models.providers(userId) as AgentProvider[], defaultProviderId:model.defaultProviderId};
   }
   private readLegacy(userId: string): AgentSettings {
-    const encoded = this.persistence.read(userId);
+    return this.decode(userId, this.synchronousPersistence().read(userId));
+  }
+  private decode(userId: string, encoded: string | undefined): AgentSettings {
     if (encoded === undefined) return empty();
     const [iv, tag, ciphertext] = encoded.split(".").map((part) => Buffer.from(part, "base64"));
     const decipher = createDecipheriv("aes-256-gcm", this.key, iv);
@@ -74,13 +104,20 @@ export class AgentSettingsStore {
     return { ...empty(), ...JSON.parse(Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8")) };
   }
   publicSettings(userId: string) {
-    const settings = this.read(userId);
+    return this.toPublicSettings(this.read(userId));
+  }
+  private toPublicSettings(settings: AgentSettings) {
     return { ...settings, providers: settings.providers.map(({ apiKey, dshProfile, dshRoute, ...provider }) => ({ ...provider, hasApiKey: !!apiKey })), mcpServers: settings.mcpServers.map(({ headers, env, args, url, ...server }) => ({ ...server, ...(url ? { url: new URL(url).origin + new URL(url).pathname, hasUrlQuery: !!new URL(url).search } : {}), hasArgs: !!args?.length, hasHeaders: Object.keys(headers ?? {}).length > 0, hasEnv: Object.keys(env ?? {}).length > 0 })) };
   }
   write(userId: string, input: unknown) {
+    const value = this.validateUpdate(input, this.read(userId));
+    this.synchronousPersistence().write(userId, this.encode(userId, value));
+    this.models.updateLegacy(userId, value.providers, value.defaultProviderId);
+    return this.publicSettings(userId);
+  }
+  private validateUpdate(input: unknown, previous: AgentSettings): AgentSettings {
     const settings = input as AgentSettings;
     if (!settings || !Array.isArray(settings.providers) || settings.providers.length > 10000 || typeof settings.defaultProviderId !== "string" || settings.grants !== undefined && (!settings.grants || typeof settings.grants !== "object" || Array.isArray(settings.grants)) || !Array.isArray(settings.mcpServers) || settings.mcpServers.length > 20) throw new Error("Invalid Agent settings");
-    const previous = this.read(userId);
     const ids = new Set<string>();
     if(settings.providers.length>20 && settings.providers.some(p=>!previous.providers.some(old=>old.id===p.id&&old.dshProfile)))throw new Error("Too many model providers");
     const providers = settings.providers.map((provider) => {
@@ -124,13 +161,13 @@ export class AgentSettingsStore {
     for (const [id, preferences] of Object.entries(applications)) {
       if (!validPreferenceId(id) || !preferences || !Array.isArray(preferences.skills) || preferences.skills.length > 20 || preferences.skills.some((name) => !this.skillIds.includes(name)) || !Array.isArray(preferences.disabledTools) || preferences.disabledTools.length > 500 || preferences.disabledTools.some((name) => typeof name !== "string" || !name || name.length > 200) || !Array.isArray(preferences.tools) || preferences.tools.length > 100 || preferences.tools.some((tool) => !tool || typeof tool.name !== "string" || !tool.name || tool.name.length > 200 || typeof tool.description !== "string" || tool.description.length > 10000)) throw new Error("Invalid application Agent preferences");
     }
-    const value: AgentSettings = { providers, defaultProviderId: settings.defaultProviderId, grants, mcpServers, applications };
+    return { providers, defaultProviderId: settings.defaultProviderId, grants, mcpServers, applications };
+  }
+  private encode(userId: string, value: AgentSettings): string {
     const iv = randomBytes(12);
     const cipher = createCipheriv("aes-256-gcm", this.key, iv);
     cipher.setAAD(Buffer.from(userId));
     const ciphertext = Buffer.concat([cipher.update(JSON.stringify(value)), cipher.final()]);
-    this.persistence.write(userId, [iv, cipher.getAuthTag(), ciphertext].map((b) => b.toString("base64")).join("."));
-    this.models.updateLegacy(userId, providers, settings.defaultProviderId);
-    return this.publicSettings(userId);
+    return [iv, cipher.getAuthTag(), ciphertext].map((b) => b.toString("base64")).join(".");
   }
 }

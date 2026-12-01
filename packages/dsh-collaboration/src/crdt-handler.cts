@@ -1,7 +1,8 @@
+import { AppDataError } from "@localapp/app-foundation/app-data-errors";
 import crypto from "node:crypto";
 import type { FastifyReply, FastifyRequest } from "fastify";
-import { checkAccess } from "@localapp/app-foundation/access-control";
-import { applyCrdtUpdate, CrdtStoreError, readCrdtDiff } from "@localapp/dsh-collaboration/crdt-store";
+import { checkAccessAsync } from "@localapp/app-foundation/access-control";
+import { applyCrdtUpdate, CrdtStoreError, readCrdtDiff, type CrdtPersistence } from "@localapp/dsh-collaboration/crdt-store";
 import { getDbPath } from "@localapp/app-foundation/app-db";
 import { getPageDir, readPageMeta, type PageMeta } from "@localapp/app-foundation/page-storage";
 import type { CrdtCollaborationResourceConfig } from "@localapp/app-foundation/models";
@@ -9,8 +10,9 @@ import type { CrdtCollaborationResourceConfig } from "@localapp/app-foundation/m
 
 export interface ApplicationCrdtHost {
   visitorId(request: FastifyRequest): string | null | undefined;
-  validateApiKey(key: string): string | null;
-  user(id: string): { name: string; displayName?: string | null; avatarUrl?: string | null } | null | undefined;
+  validateApiKey(key: string): string | null | Promise<string | null>;
+  user(id: string): { name: string; displayName?: string | null; avatarUrl?: string | null } | null | undefined | Promise<{ name: string; displayName?: string | null; avatarUrl?: string | null } | null | undefined>;
+  persistence?(request: FastifyRequest, owner: string, app: string): CrdtPersistence | undefined;
   verification(request: FastifyRequest): { id: string; actorId: string; databasePath: string } | null | undefined;
 }
 
@@ -83,7 +85,7 @@ async function handleCrdtSync(
   const resource = validIdentifier(body?.resource);
   const documentId = validDocumentId(body?.documentId);
   if (!resource || !documentId) return invalid(reply, "Valid resource and documentId are required");
-  const resolved = resolveResource(req, reply, dataDir, appOwner, appName, resource, "read");
+  const resolved = await resolveResource(req, reply, dataDir, appOwner, appName, resource, "read");
   if (!resolved) return;
   let stateVector: Uint8Array | undefined;
   try {
@@ -96,6 +98,7 @@ async function handleCrdtSync(
   try {
     const update = await readCrdtDiff({
       dbPath: requestDbPath(req, dataDir, appOwner, appName),
+      persistence: host.verification(req) ? undefined : host.persistence?.(req,appOwner,appName),
       resource,
       documentId,
       stateVector,
@@ -120,7 +123,7 @@ async function handleCrdtUpdate(
   if (!resource || !documentId || !clientId || typeof body?.update !== "string") {
     return invalid(reply, "Valid resource, documentId, clientId and update are required");
   }
-  const resolved = resolveResource(req, reply, dataDir, appOwner, appName, resource, "write");
+  const resolved = await resolveResource(req, reply, dataDir, appOwner, appName, resource, "write");
   if (!resolved) return;
   let update: Uint8Array;
   try {
@@ -131,6 +134,7 @@ async function handleCrdtUpdate(
   try {
     const result = await applyCrdtUpdate({
       dbPath: requestDbPath(req, dataDir, appOwner, appName),
+      persistence: host.verification(req) ? undefined : host.persistence?.(req,appOwner,appName),
       resource,
       documentId,
       update,
@@ -155,7 +159,7 @@ async function handleCrdtEvents(
   const resource = validIdentifier(query?.resource);
   const documentId = validDocumentId(query?.documentId);
   if (!resource || !documentId) return invalid(reply, "Valid resource and documentId are required");
-  const resolved = resolveResource(req, reply, dataDir, appOwner, appName, resource, "read");
+  const resolved = await resolveResource(req, reply, dataDir, appOwner, appName, resource, "read");
   if (!resolved) return;
   if (crdtSseClients.size >= MAX_CRDT_SSE_CLIENTS) {
     return reply.status(503).send({ success: false, code: "CRDT_CONNECTION_LIMIT", error: "Too many CRDT event connections" });
@@ -200,7 +204,7 @@ async function handleCrdtAwareness(
   if (!resource || !documentId || !clientId || !Number.isSafeInteger(clock) || Number(clock) < 0) {
     return invalid(reply, "Valid resource, documentId, clientId and clock are required");
   }
-  const resolved = resolveResource(req, reply, dataDir, appOwner, appName, resource, "write");
+  const resolved = await resolveResource(req, reply, dataDir, appOwner, appName, resource, "write");
   if (!resolved) return;
   if (resolved.config.awareness === false) {
     return reply.status(403).send({ success: false, code: "CRDT_AWARENESS_DISABLED", error: "CRDT awareness is disabled" });
@@ -234,7 +238,7 @@ async function handleCrdtAwareness(
       return reply.status(429).send({ success: false, code: "CRDT_AWARENESS_LIMIT", error: "Too many editing sessions for this user" });
     }
   }
-  const user = host.user(resolved.visitorId!);
+  const user = await host.user(resolved.visitorId!);
   const now = new Date().toISOString();
   const lease: AwarenessLease = {
     channel,
@@ -262,7 +266,7 @@ async function handleCrdtAwareness(
   return { success: true, data: { status: "editing", expiresInMs: AWARENESS_TTL_MS } };
 }
 
-function resolveResource(
+async function resolveResource(
   req: FastifyRequest,
   reply: FastifyReply,
   dataDir: string,
@@ -270,7 +274,7 @@ function resolveResource(
   appName: string,
   resource: string,
   action: "read" | "write",
-): { config: CrdtCollaborationResourceConfig; visitorId: string | null; meta: PageMeta } | null {
+): Promise<{ config: CrdtCollaborationResourceConfig; visitorId: string | null; meta: PageMeta } | null> {
   const meta = readPageMeta(dataDir, appOwner, appName);
   if (!meta) {
     reply.status(404).send({ success: false, error: "Application not found" });
@@ -281,9 +285,9 @@ function resolveResource(
     reply.status(404).send({ success: false, code: "CRDT_RESOURCE_NOT_FOUND", error: "CRDT resource is not declared" });
     return null;
   }
-  const visitorId = requestVisitorId(req);
+  const visitorId = await requestVisitorId(req);
   const level = action === "read" ? config.read ?? "authenticated" : config.write ?? "authenticated";
-  if (!checkAccess(level, visitorId, appOwner, config.acl)) {
+  if (!await checkAccessAsync(level, visitorId, appOwner, config.acl)) {
     reply.status(visitorId ? 403 : 401).send({
       success: false,
       code: visitorId ? "CRDT_ACCESS_DENIED" : "AUTHENTICATION_REQUIRED",
@@ -294,7 +298,7 @@ function resolveResource(
   return { config, visitorId, meta };
 }
 
-function requestVisitorId(req: FastifyRequest): string | null {
+async function requestVisitorId(req: FastifyRequest): Promise<string | null> {
   const verification = host.verification(req);
   if (verification) return verification.actorId;
   const visitorId = host.visitorId(req);
@@ -480,6 +484,9 @@ function invalid(reply: FastifyReply, error: string) {
 }
 
 function crdtError(reply: FastifyReply, error: unknown) {
+  if (error instanceof AppDataError && error.code === "APP_DATA_MAINTENANCE") {
+    return reply.status(409).send({ success:false,code:error.code,error:error.message });
+  }
   if (error instanceof CrdtStoreError) {
     return reply.status(error.status).send({ success: false, code: error.code, error: error.message });
   }

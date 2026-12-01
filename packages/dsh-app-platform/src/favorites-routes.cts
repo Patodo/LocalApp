@@ -1,13 +1,15 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
 import type { RequestUserResolution } from "@localapp/dsh-multiuser/request-identity";
 import type { FavoriteRecord, RecentVisitRecord } from "./favorites.cjs";
+type MaybePromise<T> = T | Promise<T>;
+
 export interface ApplicationFavoritesHost {
-  addFavorite(userId: string, pagePath: string, pageName?: string, ownerName?: string): void;
-  removeFavorite(userId: string, pagePath: string): void;
-  isFavorited(userId: string, pagePath: string): boolean;
-  getFavoriteCount(pagePath: string): number;
-  listUserFavorites(userId: string, limit: number): FavoriteRecord[];
-  listRecentVisits(userId: string, limit: number): RecentVisitRecord[];
+  addFavorite(userId: string, pagePath: string, pageName?: string, ownerName?: string): MaybePromise<void>;
+  removeFavorite(userId: string, pagePath: string): MaybePromise<void>;
+  isFavorited(userId: string, pagePath: string): MaybePromise<boolean>;
+  getFavoriteCount(pagePath: string): MaybePromise<number>;
+  listUserFavorites(userId: string, limit: number): MaybePromise<FavoriteRecord[]>;
+  listRecentVisits(userId: string, limit: number): MaybePromise<RecentVisitRecord[]>;
   requireRequestUser(request: FastifyRequest, reply: FastifyReply): string | null;
   resolveRequestUser(request: FastifyRequest): RequestUserResolution;
 }
@@ -21,7 +23,7 @@ export async function registerApplicationFavorites(app: FastifyInstance, host: A
     if (!userId) return;
     const { pagePath, pageName, ownerName } = req.body as { pagePath: string; pageName?: string; ownerName?: string };
     if (!pagePath) return reply.status(400).send({ success: false, error: "pagePath is required" });
-    addFavorite(userId, pagePath, pageName, ownerName);
+    await addFavorite(userId, pagePath, pageName, ownerName);
     return { success: true, data: { favorited: true } };
   });
 
@@ -30,7 +32,7 @@ export async function registerApplicationFavorites(app: FastifyInstance, host: A
     const userId = requireRequestUser(req, reply);
     if (!userId) return;
     const { pagePath } = req.params as { pagePath: string };
-    removeFavorite(userId, decodeURIComponent(pagePath));
+    await removeFavorite(userId, decodeURIComponent(pagePath));
     return { success: true, data: { favorited: false } };
   });
 
@@ -42,7 +44,7 @@ export async function registerApplicationFavorites(app: FastifyInstance, host: A
     if (!resolution.ok && resolution.reason === "invalid-api-key") {
       return reply.status(401).send({ success: false, error: "Invalid API key" });
     }
-    const favorited = resolution.ok ? isFavorited(resolution.userId, pagePath) : false;
+    const favorited = resolution.ok ? await isFavorited(resolution.userId, pagePath) : false;
     return { success: true, data: { favorited } };
   });
 
@@ -50,7 +52,7 @@ export async function registerApplicationFavorites(app: FastifyInstance, host: A
   app.get("/api/favorites/count", async (req, reply) => {
     const { pagePath } = req.query as { pagePath: string };
     if (!pagePath) return reply.status(400).send({ success: false, error: "pagePath is required" });
-    const count = getFavoriteCount(pagePath);
+    const count = await getFavoriteCount(pagePath);
     return { success: true, data: { count } };
   });
 
@@ -59,8 +61,8 @@ export async function registerApplicationFavorites(app: FastifyInstance, host: A
     const userId = requireRequestUser(req, reply);
     if (!userId) return;
     const { limit } = req.query as { limit?: string };
-    const n = Math.min(parseInt(limit ?? "50", 10) || 50, 100);
-    const data = listUserFavorites(userId, n);
+    const n = Math.min(Math.max(parseInt(limit ?? "50", 10) || 50, 1), 100);
+    const data = await listUserFavorites(userId, n);
     return { success: true, data };
   });
 
@@ -69,8 +71,8 @@ export async function registerApplicationFavorites(app: FastifyInstance, host: A
     const userId = requireRequestUser(req, reply);
     if (!userId) return;
     const { limit } = req.query as { limit?: string };
-    const n = Math.min(parseInt(limit ?? "10", 10) || 10, 50);
-    const data = listRecentVisits(userId, n);
+    const n = Math.min(Math.max(parseInt(limit ?? "10", 10) || 10, 1), 50);
+    const data = await listRecentVisits(userId, n);
     return { success: true, data };
   });
 }

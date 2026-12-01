@@ -6,9 +6,9 @@ import type { AuthenticationHost } from "./auth-routes.cjs";
 export interface ProfileHost extends Pick<AuthenticationHost, "findUserById" | "findUserByName" | "comparePassword" | "hashPassword" | "updateUserPasswordAndRevokeSessions" | "createAuthSessionForUserVersion" | "setAuthSessionCookie" | "validateApiKey"> {
   onCredentialsChanged?(userId: string): Promise<void>;
   dataDir: string;
-  updateUserProfile(id: string, displayName?: string, bio?: string): void;
-  updateUserAvatar(id: string, url: string): void;
-  listAllUsersBasic(): unknown[];
+  updateUserProfile(id: string, displayName?: string, bio?: string): void | Promise<void>;
+  updateUserAvatar(id: string, url: string): void | Promise<void>;
+  listAllUsersBasic(): unknown[] | Promise<unknown[]>;
   file(req: FastifyRequest): Promise<{ mimetype: string; toBuffer(): Promise<Buffer> } | undefined>;
 }
 
@@ -38,11 +38,11 @@ export async function registerProfileRoutes(app: FastifyInstance, host: ProfileH
   // GET /api/users — public user list (authenticated users only)
   app.get("/api/users", async (req, reply) => {
     const apiKey = req.headers["x-api-key"] as string | undefined;
-    const userId = apiKey ? validateApiKey(apiKey) : req.visitorId;
+    const userId = apiKey ? await validateApiKey(apiKey) : req.visitorId;
     if (!userId) {
       return reply.status(401).send({ success: false, error: "Authentication required" });
     }
-    const users = listAllUsersBasic();
+    const users = await listAllUsersBasic();
     return { success: true, data: users };
   });
 
@@ -56,9 +56,9 @@ export async function registerProfileRoutes(app: FastifyInstance, host: ProfileH
       return reply.status(400).send({ success: false, error: "Display name must be 1-32 characters" });
     }
 
-    updateUserProfile(req.visitorId!, displayName, bio);
+    await updateUserProfile(req.visitorId!, displayName, bio);
 
-    const user = findUserById(req.visitorId!);
+    const user = await findUserById(req.visitorId!);
     return {
       success: true,
       data: {
@@ -74,12 +74,12 @@ export async function registerProfileRoutes(app: FastifyInstance, host: ProfileH
 
     const { oldPassword, newPassword } = req.body as { oldPassword?: string; newPassword?: string };
 
-    const user = findUserById(req.visitorId!);
+    const user = await findUserById(req.visitorId!);
     if (!user) return reply.status(404).send({ success: false, error: "User not found" });
 
     // Get password hash
     const { findUserByName } = host;
-    const fullUser = findUserByName(user.name);
+    const fullUser = await findUserByName(user.name);
     if (!fullUser) return reply.status(404).send({ success: false, error: "User not found" });
 
     if (!oldPassword || !(await host.comparePassword(oldPassword, fullUser.password))) {
@@ -91,7 +91,7 @@ export async function registerProfileRoutes(app: FastifyInstance, host: ProfileH
     }
 
     const hash = await host.hashPassword(newPassword, 10);
-    const authVersion = updateUserPasswordAndRevokeSessions(
+    const authVersion = await updateUserPasswordAndRevokeSessions(
       req.visitorId!,
       hash,
       false,
@@ -102,7 +102,7 @@ export async function registerProfileRoutes(app: FastifyInstance, host: ProfileH
       return reply.status(409).send({ success: false, error: "Password changed concurrently; retry with the current password" });
     }
     await host.onCredentialsChanged?.(req.visitorId!);
-    const session = host.createAuthSessionForUserVersion(req.visitorId!, authVersion, fullUser.authGeneration);
+    const session = await host.createAuthSessionForUserVersion(req.visitorId!, authVersion, fullUser.authGeneration);
     if (!session) {
       return reply.status(409).send({ success: false, error: "Password changed concurrently; sign in again" });
     }
@@ -143,7 +143,7 @@ export async function registerProfileRoutes(app: FastifyInstance, host: ProfileH
     fs.writeFileSync(path.join(avatarsDir, filename), buffer);
 
     const avatarUrl = `/api/avatar/${req.visitorId!}`;
-    updateUserAvatar(req.visitorId!, avatarUrl);
+    await updateUserAvatar(req.visitorId!, avatarUrl);
 
     return { success: true, data: { avatarUrl } };
   });
@@ -154,7 +154,7 @@ export async function registerProfileRoutes(app: FastifyInstance, host: ProfileH
       return reply.status(401).send({ success: false, error: "Authentication required" });
     }
 
-    const user = findUserById(req.visitorId);
+    const user = await findUserById(req.visitorId);
     if (!user?.avatarUrl) {
       return reply.status(404).send({ success: false, error: "No avatar" });
     }

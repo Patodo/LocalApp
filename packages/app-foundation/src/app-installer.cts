@@ -52,7 +52,7 @@ interface AppInstallTransaction {
   state: "prepared" | "rolling-back" | "committed" | "recovery-required";
   issue?: string;
   jobDir: string;
-  database: { existed: boolean; backupPath: string | null; backupDigest: string | null };
+  database: { postgresVerified?: true; existed: boolean; backupPath: string | null; backupDigest: string | null };
   previous: { meta: PageMeta | null; sourceManifest: Record<string, unknown> | null };
   next: {
     localVersion: number;
@@ -63,7 +63,12 @@ interface AppInstallTransaction {
   };
 }
 
+export type VerifyPostgresAppMigrations = (
+  owner: string, app: string, migrations: readonly { filename: string; checksum: string }[],
+) => Promise<void>;
+
 export interface InstallAppPackageInput {
+  verifyPostgresMigrations?: VerifyPostgresAppMigrations;
   dataDir: string;
   ownerId: string;
   packagePath: string;
@@ -251,6 +256,8 @@ async function installInspectedPackage(
     };
   }
 
+  const postgresVerified = Boolean(input.verifyPostgresMigrations);
+
   const jobDir = path.join(input.dataDir, ".staging", "apps", crypto.randomUUID());
   const sourceManifest = ownerIndependentManifest(inspected.manifest);
   if (input.preserveTargetAccess) sourceManifest.pageAccess = existing?.pageAccess ?? { level: "owner" };
@@ -260,7 +267,7 @@ async function installInspectedPackage(
   const pageExisted = fs.existsSync(pageDir);
   const dbPath = path.join(pageDir, "app.db");
   const dbBackupPath = path.join(jobDir, "app.db.before-install");
-  const dbExisted = fs.existsSync(dbPath);
+  const dbExisted = !postgresVerified && fs.existsSync(dbPath);
   const previousManifestPath = path.join(pageDir, "manifest.json");
   const previousManifest = fs.existsSync(previousManifestPath) ? fs.readFileSync(previousManifestPath) : null;
   let finalVersionDir: string | undefined;
@@ -335,6 +342,7 @@ async function installInspectedPackage(
       state: "prepared",
       jobDir: path.relative(input.dataDir, jobDir),
       database: {
+        ...(postgresVerified ? { postgresVerified: true } : {}),
         existed: dbExisted,
         backupPath: dbExisted ? path.relative(input.dataDir, dbBackupPath) : null,
         backupDigest: dbExisted ? sha256FileSync(dbBackupPath) : null,
@@ -349,9 +357,9 @@ async function installInspectedPackage(
       },
     };
     writeInstallTransaction(pageDir, transaction);
-    await validateMigrationHistory(pageDir, inspected);
+    if (!postgresVerified) await validateMigrationHistory(pageDir, inspected);
     const migrationsDir = path.join(extractedDir, "migrations");
-    if (fs.existsSync(migrationsDir) && fs.readdirSync(migrationsDir).some((entry) => entry.endsWith(".sql"))) {
+    if (!postgresVerified && fs.existsSync(migrationsDir) && fs.readdirSync(migrationsDir).some((entry) => entry.endsWith(".sql"))) {
       try {
         await applyPendingMigrations({
           dbPath,
@@ -379,6 +387,11 @@ async function installInspectedPackage(
     retainedPackage = await retainExactPackage(pageDir, newVersion, inspected);
     if (retainedPackage.relativePath !== packageRelativePath) {
       throw new AppInstallError("APP_PACKAGE_STORAGE_CONFLICT", "Retained package path does not match installation transaction", 500);
+    }
+    if (input.verifyPostgresMigrations) {
+      await input.verifyPostgresMigrations(input.ownerId, inspected.name, inspected.entries
+        .filter(entry => entry.path.startsWith("migrations/") && entry.path.endsWith(".sql"))
+        .map(entry => ({ filename: path.posix.basename(entry.path), checksum: entry.sha256 })));
     }
     commitSourceManifestAndMeta(
       pageDir,
@@ -436,7 +449,7 @@ async function installInspectedPackage(
       }
     } else {
       closeConnectionsForPage(pageDir);
-      restoreDatabase(dbPath, dbBackupPath, dbExisted);
+      if (!postgresVerified) restoreDatabase(dbPath, dbBackupPath, dbExisted);
       if (finalVersionDir) removeDirRecursive(finalVersionDir);
       if (retainedPackage?.created) removeRetainedPackage(pageDir, retainedPackage.relativePath);
       if (existing) {
@@ -514,16 +527,18 @@ async function reconcileInstallTransaction(dataDir: string, pageDir: string): Pr
 
 async function rollbackInstallTransaction(dataDir: string, pageDir: string, transaction: AppInstallTransaction): Promise<void> {
   const dbPath = path.join(pageDir, "app.db");
-  closeConnectionsForPage(pageDir);
-  if (transaction.database.existed) {
-    const backupPath = resolveTransactionBackup(dataDir, transaction);
-    if (!backupPath || !fs.existsSync(backupPath)) throw new Error("Application database backup is missing");
-    if (sha256FileSync(backupPath) !== transaction.database.backupDigest) throw new Error("Application database backup digest mismatch");
-    durableCopyFile(backupPath, dbPath);
-    if (sha256FileSync(dbPath) !== transaction.database.backupDigest) throw new Error("Restored application database digest mismatch");
-  } else {
-    fs.rmSync(dbPath, { force: true });
-    syncDirectory(pageDir);
+  if (!transaction.database.postgresVerified) {
+    closeConnectionsForPage(pageDir);
+    if (transaction.database.existed) {
+      const backupPath = resolveTransactionBackup(dataDir, transaction);
+      if (!backupPath || !fs.existsSync(backupPath)) throw new Error("Application database backup is missing");
+      if (sha256FileSync(backupPath) !== transaction.database.backupDigest) throw new Error("Application database backup digest mismatch");
+      durableCopyFile(backupPath, dbPath);
+      if (sha256FileSync(dbPath) !== transaction.database.backupDigest) throw new Error("Restored application database digest mismatch");
+    } else {
+      fs.rmSync(dbPath, { force: true });
+      syncDirectory(pageDir);
+    }
   }
 
   removeDirRecursive(resolvePageRelative(pageDir, transaction.next.versionPath));
@@ -553,7 +568,7 @@ async function verifyCompletedInstall(pageDir: string, transaction: AppInstallTr
     || inspected.name !== transaction.appName) {
     throw new Error("Activated package does not match installation transaction");
   }
-  await verifyAppliedMigrations(pageDir, inspected);
+  if (!transaction.database.postgresVerified) await verifyAppliedMigrations(pageDir, inspected);
 }
 
 async function verifyAppliedMigrations(pageDir: string, inspected: InspectedAppPackage): Promise<void> {
@@ -628,6 +643,10 @@ function validateInstallTransaction(dataDir: string, pageDir: string, transactio
   resolveTransactionJobDir(dataDir, transaction);
   resolvePageRelative(pageDir, transaction.next.versionPath);
   resolvePageRelative(pageDir, transaction.next.packagePath);
+  if (transaction.database.postgresVerified !== undefined &&
+      (transaction.database.postgresVerified !== true || transaction.database.existed)) {
+    throw new Error("Invalid PostgreSQL migration verification marker");
+  }
   if (transaction.database.existed) {
     if (!/^[a-f0-9]{64}$/.test(transaction.database.backupDigest ?? "")) throw new Error("Invalid installer database backup digest");
     resolveTransactionBackup(dataDir, transaction);

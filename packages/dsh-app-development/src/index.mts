@@ -6,13 +6,13 @@ import { createDevToolkit } from "./dev-toolkit-routes.cjs";
 import { AgentRunner, type AgentRunnerOptions } from "./agent-runner.cjs";
 import { registerTasks } from "./tasks-routes.cjs";
 import { TaskRunner, type TaskRunnerOptions } from "./task-runner.cjs";
-import { TaskStore } from "./task-store.cjs";
+import { TaskStore, type TaskMetadata } from "./task-store.cjs";
 import { WorkspaceStore, type WorkspaceStoreOptions } from "./workspace-store.cjs";
 import { registerWorkspaces, type WorkspaceRoutesHost } from "./workspaces-routes.cjs";
 import { registerDevelopmentRoutes } from "./routes.cjs";
 import { DevelopmentAttachments } from "./attachments.cjs";
 import { Service, type Context } from "@deepseek-ai/cordis";
-import { ProjectStore, type DevelopmentPersistence } from "./projects.cjs";
+import { ProjectStore, type DevelopmentPersistence, type ProjectMetadata } from "./projects.cjs";
 import { DevelopmentBuilds, type BuildManifest, type BuildOperations, type BuildTask } from "./builds.cjs";
 import { ApplicationCreations } from "./creation.cjs";
 import { DevelopmentReleases, type ReleaseBuildStore } from "./releases.cjs";
@@ -28,7 +28,7 @@ export { createBuildOperations } from "./builds.cjs";
 export { checkProject } from "./project/check.cjs";
 export { buildApplicationPackage } from "./project/package.cjs";
 
-export interface DevelopmentHost { dataDir: string; persistence: DevelopmentPersistence; }
+export interface DevelopmentHost { dataDir: string; persistence: DevelopmentPersistence; taskMetadata?: TaskMetadata; projectMetadata?: ProjectMetadata; verifyPostgresMigrations?: ConstructorParameters<typeof DevelopmentReleases>[3]; }
 export class ApplicationDevelopment extends Service {
   async initializeRuntime<Manifest extends BuildManifest>(app: FastifyInstance, host: {
     builds: BuildOperations<Manifest>;
@@ -133,10 +133,10 @@ export class ApplicationDevelopment extends Service {
     const agentUI=context.get("localappAgentUI");
     if(agentUI) context.effect(()=>agentUI.registerIdentity({id:"developer",label:"开发者"}));
     context.effect(() => () => { this.active = false; });
-    this.tasks = new TaskStore(host.persistence);
-    this.projects = new ProjectStore(host.dataDir, host.persistence);
+    this.tasks = new TaskStore(host.persistence,host.taskMetadata);
+    this.projects = new ProjectStore(host.dataDir, host.persistence, host.projectMetadata);
     this.attachments = new DevelopmentAttachments(this.projects);
-    this.creations = new ApplicationCreations(host.dataDir, this.projects);
+    this.creations = new ApplicationCreations(host.dataDir, this.projects, host.verifyPostgresMigrations);
   }
   builds<Manifest extends BuildManifest>(operations: BuildOperations<Manifest>, task?: BuildTask) {
     if (!this.active) throw new Error("Application development plugin is stopped");
@@ -206,7 +206,7 @@ export class ApplicationDevelopment extends Service {
   }
   releases(builds: ReleaseBuildStore) {
     if (!this.active) throw new Error("Application development plugin is stopped");
-    return new DevelopmentReleases(this.host.dataDir, this.projects, builds);
+    return new DevelopmentReleases(this.host.dataDir, this.projects, builds, this.host.verifyPostgresMigrations);
   }
 }
 declare module "@deepseek-ai/cordis" { interface Context { localappDevelopment: ApplicationDevelopment; } }

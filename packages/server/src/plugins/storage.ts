@@ -12,11 +12,11 @@ declare module "fastify" {
   }
 }
 
-async function storage(app: FastifyInstance, options: { schema?: "accounts" | "platform" }) {
+async function storage(app: FastifyInstance, options: { schema?: "accounts" | "platform"; postgres?: boolean }) {
   const config = app.hasDecorator("config") ? app.config : await loadConfig();
   if (!app.hasDecorator("config")) app.decorate("config", config);
   fs.mkdirSync(config.dataDir, { recursive: true });
-  await initMetaDb(config.dataDir, { schema: options.schema });
+  if (!options.postgres) await initMetaDb(config.dataDir, { schema: options.schema });
 }
 
 export const storagePlugin = fp(storage, { name: "storage" });

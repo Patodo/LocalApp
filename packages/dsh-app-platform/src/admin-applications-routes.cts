@@ -6,10 +6,12 @@ import { readPageMeta, getPageDir, getUserTotalSize } from "./page-storage.cjs";
 import { removeDirRecursive, getDirectorySize } from "./file-utils.cjs";
 import { closeConnectionsForPage } from "./app-db.cjs";
 import { withAppDataMaintenance } from "./app-data-maintenance.cjs";
+import type { AnalyticsReader } from "./analytics.cjs";
 export interface AdministratorApplicationsHost {
   dataDir: string;
   database(): Database;
-  totalUsers(): number;
+  analytics?: AnalyticsReader;
+  totalUsers(): number | Promise<number>;
   deleteAppObjects(owner: string, name: string): Promise<void>;
 }
 
@@ -122,7 +124,7 @@ export async function registerAdministratorApplications(app: FastifyInstance, ho
     let totalSchemas = 0;
     const recentDeploys: Array<{ pageName: string; userId: string; version: number; createdAt: string }> = [];
 
-    totalUsers = host.totalUsers();
+    totalUsers = await host.totalUsers();
 
     if (fs.existsSync(dataDir)) {
       const userDirs = fs.readdirSync(dataDir, { withFileTypes: true });
@@ -168,10 +170,10 @@ export async function registerAdministratorApplications(app: FastifyInstance, ho
 
   // --- Analytics routes ---
 
-  function parsePeriod(period: string): string {
-    if (period === "1d") return "-1 days";
-    if (period === "30d") return "-30 days";
-    return "-7 days";
+  function periodDays(period: string): number {
+    if (period === "1d") return 1;
+    if (period === "30d") return 30;
+    return 7;
   }
 
   function queryScalar(sql: string, params?: (string | number | null | Uint8Array)[]): Record<string, unknown> {
@@ -187,7 +189,9 @@ export async function registerAdministratorApplications(app: FastifyInstance, ho
   // GET /api/admin/analytics/overview?period=7d
   app.get("/api/admin/analytics/overview", async (req) => {
     const period = (req.query as any).period || "7d";
-    const interval = parsePeriod(period);
+    const days = periodDays(period);
+    if (host.analytics) return { success: true, data: { period, ...await host.analytics.overview(days) } };
+    const interval = `-${days} days`;
 
     const totalRequests = (queryScalar("SELECT COUNT(*) as c FROM request_logs WHERE created_at >= datetime('now', ?)", [interval]) as { c: number }).c;
     const uniqueVisitors = (queryScalar("SELECT COUNT(DISTINCT COALESCE(visitor_id, user_id)) as c FROM request_logs WHERE created_at >= datetime('now', ?)", [interval]) as { c: number }).c;
@@ -211,7 +215,9 @@ export async function registerAdministratorApplications(app: FastifyInstance, ho
   // GET /api/admin/analytics/trends?range=7d
   app.get("/api/admin/analytics/trends", async (req) => {
     const range = (req.query as any).range || "7d";
-    const interval = parsePeriod(range);
+    const days = periodDays(range);
+    if (host.analytics) return { success: true, data: await host.analytics.trends(days) };
+    const interval = `-${days} days`;
     const d = host.database();
 
     // Get dates with requests
@@ -260,25 +266,24 @@ export async function registerAdministratorApplications(app: FastifyInstance, ho
   app.get("/api/admin/analytics/pages", async (req) => {
     const period = (req.query as any).period || "7d";
     const limit = Math.min(100, Math.max(1, parseInt((req.query as any).limit || "20", 10)));
-    const interval = parsePeriod(period);
-    const d = host.database();
-
-    const stmt = d.prepare("SELECT page_path as pagePath, COUNT(*) as views, COUNT(DISTINCT visitor_id) as uniqueVisitors FROM page_views WHERE created_at >= datetime('now', ?) GROUP BY page_path ORDER BY views DESC LIMIT ?");
-    stmt.bind([interval, limit]);
-
-    const pages: Array<{ pagePath: string; pageName: string; userId: string; views: number; uniqueVisitors: number }> = [];
-    while (stmt.step()) {
-      const row = stmt.getAsObject() as { pagePath: string; views: number; uniqueVisitors: number };
+    const days = periodDays(period);
+    const rows: Array<{ pagePath: string; views: number; uniqueVisitors: number }> = [];
+    if (host.analytics) {
+      rows.push(...await host.analytics.pages(days, limit));
+    } else {
+      const stmt = host.database().prepare("SELECT page_path as pagePath, COUNT(*) as views, COUNT(DISTINCT visitor_id) as uniqueVisitors FROM page_views WHERE created_at >= datetime('now', ?) GROUP BY page_path ORDER BY views DESC LIMIT ?");
+      stmt.bind([`-${days} days`, limit]);
+      while (stmt.step()) rows.push(stmt.getAsObject() as typeof rows[number]);
+      stmt.free();
+    }
+    const pages = rows.map(row => {
       const parts = row.pagePath.split("/").filter(Boolean);
-      pages.push({
-        pagePath: row.pagePath,
+      return {
+        ...row,
         pageName: parts[1] || row.pagePath,
         userId: parts[0] || "",
-        views: row.views,
-        uniqueVisitors: row.uniqueVisitors,
-      });
-    }
-    stmt.free();
+      };
+    });
 
     return { success: true, data: pages };
   });

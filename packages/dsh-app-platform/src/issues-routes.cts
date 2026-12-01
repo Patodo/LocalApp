@@ -76,7 +76,7 @@ import {
 import fs from "node:fs";
 import { randomUUID } from "node:crypto";
 import type * as ContentStorage from "./content-storage.cjs";
-import { checkPageAccess } from "./access-control.cjs";
+import { checkPageAccessAsync } from "./access-control.cjs";
 
 import {
   isInlineIssueAttachment,
@@ -94,20 +94,148 @@ import { parseIssueMentions } from "./issue-mentions.cjs";
 export interface SavedReplyRecord {
   id: number; userId: string; title: string; body: string; createdAt: string; updatedAt: string;
 }
+// The route layer uses one store for reads, writes, and transactions so a
+// workflow cannot switch databases partway through.
+const sqliteIssueStore = {
+  listIssues,
+  listPotentialDuplicateIssues,
+  insertIssue,
+  getIssueById,
+  getIssueDetail,
+  getIssueDetailByNumber,
+  getIssueComment,
+  insertIssueComment,
+  updateIssueComment,
+  deleteIssueComment,
+  deleteIssue,
+  insertIssueEvent,
+  insertIssueRevision,
+  listIssueRevisions,
+  insertIssueAttachment,
+  bindIssueAttachments,
+  getIssueAttachment,
+  getIssueCollaborationMetadata,
+  listExpiredUnboundIssueAttachments,
+  listIssueLabels,
+  createIssueLabel,
+  updateIssueLabel,
+  deleteIssueLabel,
+  listIssueMilestones,
+  createIssueMilestone,
+  updateIssueMilestone,
+  deleteIssueMilestone,
+  setIssueMilestone,
+  replaceIssueLabels,
+  replaceIssueAssignees,
+  replaceIssueMentions,
+  setIssueSubscription,
+  setIssueLock,
+  setIssuePin,
+  setIssueCommentPin,
+  setIssueCommentMinimized,
+  convertIssueTaskToSubIssue,
+  addIssueSubIssue,
+  removeIssueSubIssue,
+  reprioritizeIssueSubIssue,
+  listIssueAncestorIds,
+  listIssueSubIssues,
+  addIssueDependency,
+  removeIssueDependency,
+  markIssueDuplicateWithComment,
+  unmarkIssueDuplicate,
+  reconcileIssueCrossReferences,
+  setIssueReaction,
+  deleteIssueAttachmentMetadata,
+  releaseUnboundIssueAttachment,
+  restoreReleasedIssueAttachment,
+  deleteBoundIssueAttachments,
+  runDbTransaction,
+  updateIssue,
+  listIssueSavedViews,
+  createIssueSavedView,
+  updateIssueSavedView,
+  duplicateIssueSavedView,
+  deleteIssueSavedView,
+};
+export type IssueStore = typeof sqliteIssueStore;
+export type IssueSavedViewStore = Pick<IssueStore,
+  "listIssueSavedViews" | "createIssueSavedView" | "updateIssueSavedView" |
+  "duplicateIssueSavedView" | "deleteIssueSavedView">;
+
 export interface IssueRoutesHost {
+  issues?: IssueStore;
+  savedViews?: IssueSavedViewStore;
   storage: Pick<typeof ContentStorage, "deleteObject" | "getObject" | "putObject">;
   dataDir: string;
   visitor(request: FastifyRequest): string | null | undefined;
-  userExists(userId: string): boolean;
-  persistNotifications: NotificationStore["persistNotifications"];
-  listSavedReplies(userId: string): SavedReplyRecord[];
-  createSavedReply(userId: string, input: { title: string; body: string }): SavedReplyRecord;
-  updateSavedReply(userId: string, id: number, input: { title: string; body: string }): SavedReplyRecord | null;
-  deleteSavedReply(userId: string, id: number): boolean;
+  existingUserIds(userIds: readonly string[]): string[] | Promise<string[]>;
+  persistNotifications(records: Parameters<NotificationStore["persistNotifications"]>[0]): unknown | Promise<unknown>;
+  listSavedReplies(userId: string): SavedReplyRecord[] | Promise<SavedReplyRecord[]>;
+  createSavedReply(userId: string, input: { title: string; body: string }): SavedReplyRecord | Promise<SavedReplyRecord>;
+  updateSavedReply(userId: string, id: number, input: { title: string; body: string }): SavedReplyRecord | null | Promise<SavedReplyRecord | null>;
+  deleteSavedReply(userId: string, id: number): boolean | Promise<boolean>;
 }
 export async function registerIssues(app: FastifyInstance, host: IssueRoutesHost) {
   const { deleteObject, getObject, putObject } = host.storage;
-  const { userExists: findUserById, persistNotifications, createSavedReply, deleteSavedReply, listSavedReplies, updateSavedReply } = host;
+  const { existingUserIds, persistNotifications, createSavedReply, deleteSavedReply, listSavedReplies, updateSavedReply } = host;
+  const {
+    listIssues,
+    listPotentialDuplicateIssues,
+    insertIssue,
+    getIssueById,
+    getIssueDetail,
+    getIssueDetailByNumber,
+    getIssueComment,
+    insertIssueComment,
+    updateIssueComment,
+    deleteIssueComment,
+    deleteIssue,
+    insertIssueEvent,
+    insertIssueRevision,
+    listIssueRevisions,
+    insertIssueAttachment,
+    bindIssueAttachments,
+    getIssueAttachment,
+    getIssueCollaborationMetadata,
+    listExpiredUnboundIssueAttachments,
+    listIssueLabels,
+    createIssueLabel,
+    updateIssueLabel,
+    deleteIssueLabel,
+    listIssueMilestones,
+    createIssueMilestone,
+    updateIssueMilestone,
+    deleteIssueMilestone,
+    setIssueMilestone,
+    replaceIssueLabels,
+    replaceIssueAssignees,
+    replaceIssueMentions,
+    setIssueSubscription,
+    setIssueLock,
+    setIssuePin,
+    setIssueCommentPin,
+    setIssueCommentMinimized,
+    convertIssueTaskToSubIssue,
+    addIssueSubIssue,
+    removeIssueSubIssue,
+    reprioritizeIssueSubIssue,
+    listIssueAncestorIds,
+    listIssueSubIssues,
+    addIssueDependency,
+    removeIssueDependency,
+    markIssueDuplicateWithComment,
+    unmarkIssueDuplicate,
+    reconcileIssueCrossReferences,
+    setIssueReaction,
+    deleteIssueAttachmentMetadata,
+    releaseUnboundIssueAttachment,
+    restoreReleasedIssueAttachment,
+    deleteBoundIssueAttachments,
+    runDbTransaction,
+    updateIssue,
+  } = host.issues ?? sqliteIssueStore;
+  const { listIssueSavedViews, createIssueSavedView, updateIssueSavedView,
+    duplicateIssueSavedView, deleteIssueSavedView } = host.savedViews ?? host.issues ?? sqliteIssueStore;
 const ISSUE_TITLE_MAX_CHARACTERS = 256;
 
 function issueTitleTooLong(title: string): boolean {
@@ -137,7 +265,7 @@ async function notifyIssueMentions(input: {
   }
   const params = new URLSearchParams({ localappIssues: "1", localappIssueId: String(input.issue.id) });
   if (input.commentId !== undefined) params.set("localappIssueCommentId", String(input.commentId));
-  persistNotifications(recipients.map((userId) => ({
+  await persistNotifications(recipients.map((userId) => ({
     id: "",
     userId,
     appOwner: input.appOwner,
@@ -152,7 +280,7 @@ async function notifyIssueMentions(input: {
 }
 
 async function resolveIssueMentionUserIds(markdown: string): Promise<string[]> {
-  return (await parseIssueMentions(markdown)).filter((userId) => findUserById(userId));
+  return existingUserIds(await parseIssueMentions(markdown));
 }
 
 async function notifyIssueSubscribers(input: {
@@ -169,12 +297,12 @@ async function notifyIssueSubscribers(input: {
 }): Promise<void> {
   const metadata = await getIssueCollaborationMetadata(input.dbPath, input.issue.id);
   const excluded = new Set([input.actorId, ...(input.excludeUserIds ?? [])]);
-  const recipients = metadata.subscriber_ids.filter((userId) => !excluded.has(userId) && findUserById(userId));
+  const recipients = await existingUserIds(metadata.subscriber_ids.filter((userId) => !excluded.has(userId)));
   if (recipients.length === 0) return;
   const params = new URLSearchParams({ localappIssues: "1", localappIssueId: String(input.issue.id) });
   if (input.commentId !== undefined) params.set("localappIssueCommentId", String(input.commentId));
   const action = input.kind === "commented" ? "评论了" : input.status === "closed" ? input.stateReason === "not_planned" ? "以不计划处理关闭了" : "以已完成关闭了" : "重新打开了";
-  persistNotifications(recipients.map((userId) => ({
+  await persistNotifications(recipients.map((userId) => ({
     id: "",
     userId,
     appOwner: input.appOwner,
@@ -404,14 +532,14 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     const visitorId = host.visitor(req);
     if (!requireSavedReplyUser(reply, visitorId)) return;
     if (Object.keys(req.query as Record<string, unknown>).length > 0) return reply.status(400).send({ success: false, error: "Invalid saved reply query" });
-    return { success: true, data: listSavedReplies(visitorId).map(publicSavedReply) };
+    return { success: true, data: (await listSavedReplies(visitorId)).map(publicSavedReply) };
   });
 
   app.post("/api/issues/saved-replies", async (req, reply) => {
     const visitorId = host.visitor(req);
     if (!requireSavedReplyUser(reply, visitorId)) return;
     try {
-      const data = createSavedReply(visitorId, req.body as { title: string; body: string });
+      const data = await createSavedReply(visitorId, req.body as { title: string; body: string });
       return reply.status(201).send({ success: true, data: publicSavedReply(data) });
     } catch (error) { return sendSavedReplyError(reply, error); }
   });
@@ -422,7 +550,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     const id = Number(req.params.id);
     if (!Number.isSafeInteger(id) || id < 1) return reply.status(400).send({ success: false, error: "Invalid saved reply id" });
     try {
-      const data = updateSavedReply(visitorId, id, req.body as { title: string; body: string });
+      const data = await updateSavedReply(visitorId, id, req.body as { title: string; body: string });
       return data ? { success: true, data: publicSavedReply(data) } : reply.status(404).send({ success: false, error: "Saved reply not found" });
     } catch (error) { return sendSavedReplyError(reply, error); }
   });
@@ -432,7 +560,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     if (!requireSavedReplyUser(reply, visitorId)) return;
     const id = Number(req.params.id);
     if (!Number.isSafeInteger(id) || id < 1) return reply.status(400).send({ success: false, error: "Invalid saved reply id" });
-    return deleteSavedReply(visitorId, id) ? { success: true } : reply.status(404).send({ success: false, error: "Saved reply not found" });
+    return await deleteSavedReply(visitorId, id) ? { success: true } : reply.status(404).send({ success: false, error: "Saved reply not found" });
   });
 
   function resolveAppDb(pagePath: string): { dbPath: string; pageDir: string; userId: string; name: string } | null {
@@ -447,14 +575,14 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     return { dbPath: getDbPath(pageDir), pageDir, userId, name };
   }
 
-  function ensureAppAccess(
+  async function ensureAppAccess(
     reply: FastifyReply,
     resolved: { userId: string; name: string },
     visitorId: string | null | undefined,
     anonymousDeniedStatus: 401 | 403 = 401,
-  ): boolean {
+  ): Promise<boolean> {
     const meta = readPageMeta(host.dataDir, resolved.userId, resolved.name);
-    if (meta && checkPageAccess(meta.pageAccess, visitorId, resolved.userId)) return true;
+    if (meta && await checkPageAccessAsync(meta.pageAccess, visitorId, resolved.userId)) return true;
     const status = visitorId ? 403 : anonymousDeniedStatus;
     reply.status(status).send({
       success: false,
@@ -492,7 +620,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     if (!pagePath) return reply.status(400).send({ success: false, error: "pagePath query parameter is required" });
     const resolved = resolveAppDb(pagePath);
     if (!resolved) return reply.status(404).send({ success: false, error: "Application not found" });
-    if (!ensureAppAccess(reply, resolved, visitorId)) return;
+    if (!await ensureAppAccess(reply, resolved, visitorId)) return;
     const client: IssueEventClient = {
       pagePath,
       write: (event) => {
@@ -551,17 +679,17 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     }
     const resolved = resolveAppDb(query.pagePath);
     if (!resolved) return reply.status(404).send({ success: false, error: "Application not found" });
-    if (!ensureAppAccess(reply, resolved, visitorId)) return;
+    if (!await ensureAppAccess(reply, resolved, visitorId)) return;
     const meta = readPageMeta(host.dataDir, resolved.userId, resolved.name);
     return { success: true, data: { templates: meta?.issues?.templates ?? [] } };
   });
 
-  const resolveSavedViewRequest = (reply: FastifyReply, pagePath: unknown, visitorId: string | null | undefined) => {
+  const resolveSavedViewRequest = async (reply: FastifyReply, pagePath: unknown, visitorId: string | null | undefined) => {
     if (!visitorId) { reply.status(401).send({ success: false, error: "Authentication required" }); return null; }
     if (typeof pagePath !== "string" || !pagePath) { reply.status(400).send({ success: false, error: "Invalid saved view request" }); return null; }
     const resolved = resolveAppDb(pagePath);
     if (!resolved) { reply.status(404).send({ success: false, error: "Application not found" }); return null; }
-    if (!ensureAppAccess(reply, resolved, visitorId)) return null;
+    if (!await ensureAppAccess(reply, resolved, visitorId)) return null;
     return { ...resolved, visitorId };
   };
   const sendSavedViewError = (reply: FastifyReply, error: unknown) => {
@@ -575,7 +703,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     const visitorId = host.visitor(req);
     const query = req.query as Record<string, unknown>;
     if (Object.keys(query).some((key) => key !== "pagePath")) return reply.status(400).send({ success: false, error: "Invalid saved view query" });
-    const context = resolveSavedViewRequest(reply, query.pagePath, visitorId);
+    const context = await resolveSavedViewRequest(reply, query.pagePath, visitorId);
     if (!context) return;
     return { success: true, data: await listIssueSavedViews(context.dbPath, context.visitorId) };
   });
@@ -583,7 +711,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
   app.post("/api/issues/views", async (req, reply) => {
     const visitorId = host.visitor(req);
     const body = req.body as Record<string, unknown> | null;
-    const context = resolveSavedViewRequest(reply, body?.pagePath, visitorId);
+    const context = await resolveSavedViewRequest(reply, body?.pagePath, visitorId);
     if (!context) return;
     if (!body || Object.keys(body).some((key) => !["pagePath", "name", "description", "query"].includes(key))) return reply.status(400).send({ success: false, error: "Invalid saved view request" });
     try { return { success: true, data: await createIssueSavedView(context.dbPath, context.visitorId, { name: body.name as string, description: body.description as string | undefined, query: body.query }) }; }
@@ -595,7 +723,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     const id = Number(req.params.id);
     const body = req.body as Record<string, unknown> | null;
     if (!Number.isSafeInteger(id) || id < 1 || !body || Object.keys(body).some((key) => !["pagePath", "name", "description", "query"].includes(key))) return reply.status(400).send({ success: false, error: "Invalid saved view request" });
-    const context = resolveSavedViewRequest(reply, body.pagePath, visitorId);
+    const context = await resolveSavedViewRequest(reply, body.pagePath, visitorId);
     if (!context) return;
     try {
       const data = await updateIssueSavedView(context.dbPath, context.visitorId, id, { name: body.name as string | undefined, description: body.description as string | undefined, query: body.query });
@@ -608,7 +736,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     const id = Number(req.params.id);
     const body = req.body as Record<string, unknown> | null;
     if (!Number.isSafeInteger(id) || id < 1 || !body || Object.keys(body).some((key) => key !== "pagePath")) return reply.status(400).send({ success: false, error: "Invalid saved view request" });
-    const context = resolveSavedViewRequest(reply, body.pagePath, visitorId);
+    const context = await resolveSavedViewRequest(reply, body.pagePath, visitorId);
     if (!context) return;
     try {
       const data = await duplicateIssueSavedView(context.dbPath, context.visitorId, id);
@@ -621,7 +749,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     const id = Number(req.params.id);
     const body = req.body as Record<string, unknown> | null;
     if (!Number.isSafeInteger(id) || id < 1 || !body || Object.keys(body).some((key) => key !== "pagePath")) return reply.status(400).send({ success: false, error: "Invalid saved view request" });
-    const context = resolveSavedViewRequest(reply, body.pagePath, visitorId);
+    const context = await resolveSavedViewRequest(reply, body.pagePath, visitorId);
     if (!context) return;
     return await deleteIssueSavedView(context.dbPath, context.visitorId, id) ? { success: true } : reply.status(404).send({ success: false, error: "Saved view not found" });
   });
@@ -643,7 +771,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     }
     const resolved = resolveAppDb(query.pagePath);
     if (!resolved) return reply.status(404).send({ success: false, error: "Application not found" });
-    if (!ensureAppAccess(reply, resolved, visitorId)) return;
+    if (!await ensureAppAccess(reply, resolved, visitorId)) return;
     return { success: true, data: await listPotentialDuplicateIssues(resolved.dbPath, query.title, query.body) };
   });
 
@@ -658,7 +786,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     if (!resolved) {
       return reply.status(404).send({ success: false, error: "Application not found" });
     }
-    if (!ensureAppAccess(reply, resolved, visitorId)) return;
+    if (!await ensureAppAccess(reply, resolved, visitorId)) return;
     if (parsed.subscribed && !visitorId) {
       return reply.status(401).send({ success: false, error: "Authentication required" });
     }
@@ -703,7 +831,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     if (!resolved) {
       return reply.status(404).send({ success: false, error: "Application not found" });
     }
-    if (!ensureAppAccess(reply, resolved, visitorId)) return;
+    if (!await ensureAppAccess(reply, resolved, visitorId)) return;
     if (attachmentIds !== undefined && (!Array.isArray(attachmentIds) || attachmentIds.some((id) => typeof id !== "string") || typeof draftId !== "string" || !draftId)) {
       return reply.status(400).send({ success: false, error: "draftId and attachmentIds are required for attachments" });
     }
@@ -723,7 +851,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     const validIssueType: IssueType = isIssueType(issueType) ? issueType : label === "feature" ? "feature" : label === "bug" ? "bug" : "task";
     const uniqueLabelIds = labelIds === undefined ? undefined : Array.from(new Set(labelIds as string[]));
     const uniqueAssigneeIds = assigneeIds === undefined ? undefined : Array.from(new Set(assigneeIds as string[]));
-    if (uniqueAssigneeIds?.some((userId) => !findUserById(userId))) {
+    if (uniqueAssigneeIds && (await existingUserIds(uniqueAssigneeIds)).length !== uniqueAssigneeIds.length) {
       return reply.status(400).send({ success: false, error: "One or more assignees do not exist" });
     }
     const mentionUserIds = await resolveIssueMentionUserIds(`${title.trim()}\n\n${description || ""}`);
@@ -788,7 +916,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     crossReferenceTargets.forEach((targetId) => publishIssueChanged(pagePath, targetId, "cross-reference:added"));
     const issue = await getIssueById(resolved.dbPath, result.id);
     if (uniqueAssigneeIds?.length) {
-      persistNotifications(uniqueAssigneeIds.filter((userId) => userId !== visitorId).map((userId) => ({
+      await persistNotifications(uniqueAssigneeIds.filter((userId) => userId !== visitorId).map((userId) => ({
         id: "",
         userId,
         appOwner: resolved.userId,
@@ -815,7 +943,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     if (!pagePath) return reply.status(400).send({ success: false, error: "pagePath query parameter is required" });
     const resolved = resolveAppDb(pagePath);
     if (!resolved) return reply.status(404).send({ success: false, error: "Application not found" });
-    if (!ensureAppAccess(reply, resolved, visitorId)) return;
+    if (!await ensureAppAccess(reply, resolved, visitorId)) return;
     return { success: true, data: await listIssueLabels(resolved.dbPath) };
   });
 
@@ -826,7 +954,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     const { pagePath, name, color, description } = req.body;
     const resolved = resolveAppDb(pagePath);
     if (!resolved) return reply.status(404).send({ success: false, error: "Application not found" });
-    if (!ensureAppAccess(reply, resolved, visitorId)) return;
+    if (!await ensureAppAccess(reply, resolved, visitorId)) return;
     if (!isOwner(resolved, visitorId)) return reply.status(403).send({ success: false, error: "Only the app owner can manage Issue labels" });
     let label;
     try {
@@ -846,7 +974,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     const { pagePath, name, color, description } = req.body;
     const resolved = resolveAppDb(pagePath);
     if (!resolved) return reply.status(404).send({ success: false, error: "Application not found" });
-    if (!ensureAppAccess(reply, resolved, visitorId)) return;
+    if (!await ensureAppAccess(reply, resolved, visitorId)) return;
     if (!isOwner(resolved, visitorId)) return reply.status(403).send({ success: false, error: "Only the app owner can manage Issue labels" });
     let label;
     try {
@@ -868,7 +996,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     if (!pagePath) return reply.status(400).send({ success: false, error: "pagePath query parameter is required" });
     const resolved = resolveAppDb(pagePath);
     if (!resolved) return reply.status(404).send({ success: false, error: "Application not found" });
-    if (!ensureAppAccess(reply, resolved, visitorId)) return;
+    if (!await ensureAppAccess(reply, resolved, visitorId)) return;
     if (!isOwner(resolved, visitorId)) return reply.status(403).send({ success: false, error: "Only the app owner can manage Issue labels" });
     try {
       if (!await deleteIssueLabel(resolved.dbPath, req.params.labelId)) return reply.status(404).send({ success: false, error: "Issue label not found" });
@@ -884,7 +1012,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     if (!pagePath) return reply.status(400).send({ success: false, error: "pagePath query parameter is required" });
     const resolved = resolveAppDb(pagePath);
     if (!resolved) return reply.status(404).send({ success: false, error: "Application not found" });
-    if (!ensureAppAccess(reply, resolved, visitorId)) return;
+    if (!await ensureAppAccess(reply, resolved, visitorId)) return;
     return { success: true, data: await listIssueMilestones(resolved.dbPath) };
   });
 
@@ -895,7 +1023,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     const { pagePath, title, description, dueOn } = req.body;
     const resolved = resolveAppDb(pagePath);
     if (!resolved) return reply.status(404).send({ success: false, error: "Application not found" });
-    if (!ensureAppAccess(reply, resolved, visitorId)) return;
+    if (!await ensureAppAccess(reply, resolved, visitorId)) return;
     if (!isOwner(resolved, visitorId)) return reply.status(403).send({ success: false, error: "Only the app owner can manage Issue milestones" });
     try {
       const milestone = await createIssueMilestone(resolved.dbPath, { title: title.trim(), description: description?.trim(), dueOn, createdBy: visitorId });
@@ -913,7 +1041,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     const { pagePath, title, description, dueOn, state } = req.body;
     const resolved = resolveAppDb(pagePath);
     if (!resolved) return reply.status(404).send({ success: false, error: "Application not found" });
-    if (!ensureAppAccess(reply, resolved, visitorId)) return;
+    if (!await ensureAppAccess(reply, resolved, visitorId)) return;
     if (!isOwner(resolved, visitorId)) return reply.status(403).send({ success: false, error: "Only the app owner can manage Issue milestones" });
     try {
       const milestone = await updateIssueMilestone(resolved.dbPath, milestoneId, { title: title.trim(), description: description?.trim() ?? "", dueOn, state });
@@ -932,7 +1060,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     if (milestoneId === null || !pagePath) return reply.status(400).send({ success: false, error: "Invalid Issue milestone delete" });
     const resolved = resolveAppDb(pagePath);
     if (!resolved) return reply.status(404).send({ success: false, error: "Application not found" });
-    if (!ensureAppAccess(reply, resolved, visitorId)) return;
+    if (!await ensureAppAccess(reply, resolved, visitorId)) return;
     if (!isOwner(resolved, visitorId)) return reply.status(403).send({ success: false, error: "Only the app owner can manage Issue milestones" });
     if (!await deleteIssueMilestone(resolved.dbPath, milestoneId)) return reply.status(404).send({ success: false, error: "Issue milestone not found" });
     return { success: true };
@@ -948,7 +1076,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     }
     const resolved = resolveAppDb(pagePath);
     if (!resolved) return reply.status(404).send({ success: false, error: "Application not found" });
-    if (!ensureAppAccess(reply, resolved, visitorId)) return;
+    if (!await ensureAppAccess(reply, resolved, visitorId)) return;
     if (!isOwner(resolved, visitorId)) return reply.status(403).send({ success: false, error: "Only the app owner can change Issue milestones" });
     const before = await getIssueById(resolved.dbPath, id);
     if (!before) return reply.status(404).send({ success: false, error: "Issue not found" });
@@ -973,7 +1101,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     }
     const resolved = resolveAppDb(pagePath);
     if (!resolved) return reply.status(404).send({ success: false, error: "Application not found" });
-    if (!ensureAppAccess(reply, resolved, visitorId)) return;
+    if (!await ensureAppAccess(reply, resolved, visitorId)) return;
     if (!isOwner(resolved, visitorId)) return reply.status(403).send({ success: false, error: "Only the app owner can change Issue labels" });
     if (!await getIssueById(resolved.dbPath, id)) return reply.status(404).send({ success: false, error: "Issue not found" });
     try {
@@ -1001,12 +1129,12 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     }
     const resolved = resolveAppDb(pagePath);
     if (!resolved) return reply.status(404).send({ success: false, error: "Application not found" });
-    if (!ensureAppAccess(reply, resolved, visitorId)) return;
+    if (!await ensureAppAccess(reply, resolved, visitorId)) return;
     if (!isOwner(resolved, visitorId)) return reply.status(403).send({ success: false, error: "Only the app owner can change Issue assignees" });
     const issue = await getIssueById(resolved.dbPath, id);
     if (!issue) return reply.status(404).send({ success: false, error: "Issue not found" });
     const uniqueUserIds = Array.from(new Set(userIds as string[]));
-    if (uniqueUserIds.some((userId) => !findUserById(userId))) return reply.status(400).send({ success: false, error: "One or more assignees do not exist" });
+    if ((await existingUserIds(uniqueUserIds)).length !== uniqueUserIds.length) return reply.status(400).send({ success: false, error: "One or more assignees do not exist" });
     let newlyAssigned: string[] = [];
     await runDbTransaction(resolved.dbPath, async () => {
       const before = await getIssueCollaborationMetadata(resolved.dbPath, id);
@@ -1016,7 +1144,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
       for (const userId of addedAssignees) await setIssueSubscription(resolved.dbPath, id, userId, true);
       await insertIssueEvent(resolved.dbPath, id, visitorId!, "assignees_changed", { from: before.assignee_ids, to: uniqueUserIds });
     });
-    persistNotifications(newlyAssigned.map((userId) => ({
+    await persistNotifications(newlyAssigned.map((userId) => ({
       id: "",
       userId,
       appOwner: resolved.userId,
@@ -1040,7 +1168,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     }
     const resolved = resolveAppDb(pagePath);
     if (!resolved) return reply.status(404).send({ success: false, error: "Application not found" });
-    if (!ensureAppAccess(reply, resolved, visitorId)) return;
+    if (!await ensureAppAccess(reply, resolved, visitorId)) return;
     if (!await getIssueById(resolved.dbPath, id)) return reply.status(404).send({ success: false, error: "Issue not found" });
     await runDbTransaction(resolved.dbPath, async () => {
       const before = await getIssueCollaborationMetadata(resolved.dbPath, id);
@@ -1062,7 +1190,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     }
     const resolved = resolveAppDb(pagePath);
     if (!resolved) return reply.status(404).send({ success: false, error: "Application not found" });
-    if (!ensureAppAccess(reply, resolved, visitorId)) return;
+    if (!await ensureAppAccess(reply, resolved, visitorId)) return;
     const issue = await getIssueById(resolved.dbPath, id);
     if (!issue) return reply.status(404).send({ success: false, error: "Issue not found" });
     if (issue.reporter_id !== visitorId && resolved.userId !== visitorId) {
@@ -1091,7 +1219,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     }
     const resolved = resolveAppDb(body.pagePath);
     if (!resolved) return reply.status(404).send({ success: false, error: "Application not found" });
-    if (!ensureAppAccess(reply, resolved, visitorId)) return;
+    if (!await ensureAppAccess(reply, resolved, visitorId)) return;
     if (resolved.userId !== visitorId) return reply.status(403).send({ success: false, error: "Only the app owner can pin Issues" });
     const result = await setIssuePin(resolved.dbPath, id, visitorId, body.pinned);
     if (result === "not_found") return reply.status(404).send({ success: false, error: "Issue not found" });
@@ -1110,7 +1238,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     }
     const resolved = resolveAppDb(body.pagePath);
     if (!resolved) return reply.status(404).send({ success: false, error: "Application not found" });
-    if (!ensureAppAccess(reply, resolved, visitorId)) return;
+    if (!await ensureAppAccess(reply, resolved, visitorId)) return;
     if (!isOwner(resolved, visitorId)) return reply.status(403).send({ success: false, error: "Only the app owner can pin Issue comments" });
     const result = await setIssueCommentPin(resolved.dbPath, issueId, commentId, visitorId, pinned);
     if (result === "not_found") return reply.status(404).send({ success: false, error: "Comment not found" });
@@ -1133,7 +1261,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     }
     const resolved = resolveAppDb(body.pagePath);
     if (!resolved) return reply.status(404).send({ success: false, error: "Application not found" });
-    if (!ensureAppAccess(reply, resolved, visitorId)) return;
+    if (!await ensureAppAccess(reply, resolved, visitorId)) return;
     if (!isOwner(resolved, visitorId)) return reply.status(403).send({ success: false, error: "Only the app owner can minimize Issue comments" });
     const result = await setIssueCommentMinimized(resolved.dbPath, issueId, commentId, visitorId, minimized && isIssueCommentMinimizedReason(body.reason) ? body.reason : null);
     if (result === "not_found") return reply.status(404).send({ success: false, error: "Comment not found" });
@@ -1158,7 +1286,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     }
     const resolved = resolveAppDb(pagePath);
     if (!resolved) return reply.status(404).send({ success: false, error: "Application not found" });
-    if (!ensureAppAccess(reply, resolved, visitorId)) return;
+    if (!await ensureAppAccess(reply, resolved, visitorId)) return;
     const content = body.content;
     const reacted = body.reacted;
     const result = await runDbTransaction(resolved.dbPath, async (): Promise<Awaited<ReturnType<typeof setIssueReaction>> | "locked"> => {
@@ -1186,7 +1314,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     if (!pagePath) return reply.status(400).send({ success: false, error: "pagePath query parameter is required" });
     const resolved = resolveAppDb(pagePath);
     if (!resolved) return reply.status(404).send({ success: false, error: "Application not found" });
-    if (!ensureAppAccess(reply, resolved, visitorId)) return;
+    if (!await ensureAppAccess(reply, resolved, visitorId)) return;
     const detail = await getIssueDetailByNumber(resolved.dbPath, issueNumber);
     if (!detail) return reply.status(404).send({ success: false, error: "Issue not found" });
     return { success: true, data: publicDetail(detail, pagePath, visitorId) };
@@ -1207,7 +1335,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     if (!resolved) {
       return reply.status(404).send({ success: false, error: "Application not found" });
     }
-    if (!ensureAppAccess(reply, resolved, visitorId)) return;
+    if (!await ensureAppAccess(reply, resolved, visitorId)) return;
     const detail = await getIssueDetail(resolved.dbPath, id);
     if (!detail) {
       return reply.status(404).send({ success: false, error: "Issue not found" });
@@ -1225,7 +1353,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     if (!pagePath) return reply.status(400).send({ success: false, error: "pagePath query parameter is required" });
     const resolved = resolveAppDb(pagePath);
     if (!resolved) return reply.status(404).send({ success: false, error: "Application not found" });
-    if (!ensureAppAccess(reply, resolved, visitorId)) return;
+    if (!await ensureAppAccess(reply, resolved, visitorId)) return;
     if (visitorId !== resolved.userId) return reply.status(403).send({ success: false, error: "Only the app owner can delete Issues" });
     const attachments = await runDbTransaction(resolved.dbPath, async () => {
       const deleted = await deleteIssue(resolved.dbPath, id);
@@ -1270,7 +1398,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     if (!resolved) {
       return reply.status(404).send({ success: false, error: "Application not found" });
     }
-    if (!ensureAppAccess(reply, resolved, visitorId)) return;
+    if (!await ensureAppAccess(reply, resolved, visitorId)) return;
     const issue = await getIssueById(resolved.dbPath, id);
     if (!issue) {
       return reply.status(404).send({ success: false, error: "Issue not found" });
@@ -1416,7 +1544,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     if (id === null || !pagePath) return reply.status(400).send({ success: false, error: "Valid issue id and pagePath are required" });
     const resolved = resolveAppDb(pagePath);
     if (!resolved) return reply.status(404).send({ success: false, error: "Application not found" });
-    if (!ensureAppAccess(reply, resolved, visitorId)) return;
+    if (!await ensureAppAccess(reply, resolved, visitorId)) return;
     if (!await getIssueById(resolved.dbPath, id)) return reply.status(404).send({ success: false, error: "Issue not found" });
     return { success: true, data: await listIssueRevisions(resolved.dbPath, id, "issue", id) };
   });
@@ -1429,7 +1557,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     if (issueId === null || commentId === null || !pagePath) return reply.status(400).send({ success: false, error: "Valid issue, comment, and pagePath are required" });
     const resolved = resolveAppDb(pagePath);
     if (!resolved) return reply.status(404).send({ success: false, error: "Application not found" });
-    if (!ensureAppAccess(reply, resolved, visitorId)) return;
+    if (!await ensureAppAccess(reply, resolved, visitorId)) return;
     const comment = await getIssueComment(resolved.dbPath, commentId);
     if (!comment || comment.issue_id !== issueId || comment.deleted_at) return reply.status(404).send({ success: false, error: "Comment not found" });
     return { success: true, data: await listIssueRevisions(resolved.dbPath, issueId, "comment", commentId) };
@@ -1444,7 +1572,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     if (id === null || canonicalId === null || !body || typeof body.pagePath !== "string" || Object.keys(body).some((key) => key !== "pagePath")) return reply.status(400).send({ success: false, error: "Invalid duplicate request" });
     const resolved = resolveAppDb(body.pagePath);
     if (!resolved) return reply.status(404).send({ success: false, error: "Application not found" });
-    if (!ensureAppAccess(reply, resolved, visitorId)) return;
+    if (!await ensureAppAccess(reply, resolved, visitorId)) return;
     if (resolved.userId !== visitorId) return reply.status(403).send({ success: false, error: "Only the app owner can unmark duplicate Issues" });
     const result = await unmarkIssueDuplicate(resolved.dbPath, id, canonicalId, visitorId);
     if (result !== "removed") return reply.status(404).send({ success: false, error: "Duplicate relation not found" });
@@ -1476,7 +1604,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     }
     const resolved = resolveAppDb(pagePath);
     if (!resolved) return reply.status(404).send({ success: false, error: "Application not found" });
-    if (!ensureAppAccess(reply, resolved, visitorId)) return;
+    if (!await ensureAppAccess(reply, resolved, visitorId)) return;
     const issue = await getIssueById(resolved.dbPath, id);
     if (!issue) return reply.status(404).send({ success: false, error: "Issue not found" });
     if (attachmentIds !== undefined && (!Array.isArray(attachmentIds) || commentAttachmentIds.length !== attachmentIds.length || typeof draftId !== "string" || !draftId)) {
@@ -1587,7 +1715,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     }
     const resolved = resolveAppDb(pagePath);
     if (!resolved) return reply.status(404).send({ success: false, error: "Application not found" });
-    if (!ensureAppAccess(reply, resolved, visitorId)) return;
+    if (!await ensureAppAccess(reply, resolved, visitorId)) return;
     const comment = await getIssueComment(resolved.dbPath, commentId);
     if (!comment || comment.issue_id !== issueId || comment.deleted_at) {
       return reply.status(404).send({ success: false, error: "Comment not found" });
@@ -1660,7 +1788,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     }
     const resolved = resolveAppDb(pagePath);
     if (!resolved) return reply.status(404).send({ success: false, error: "Application not found" });
-    if (!ensureAppAccess(reply, resolved, visitorId)) return;
+    if (!await ensureAppAccess(reply, resolved, visitorId)) return;
     if (!await getIssueById(resolved.dbPath, parentIssueId)) return reply.status(404).send({ success: false, error: "Issue not found" });
     return { success: true, data: await listIssueSubIssues(resolved.dbPath, parentIssueId) };
   });
@@ -1676,7 +1804,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     }
     const resolved = resolveAppDb(pagePath);
     if (!resolved) return reply.status(404).send({ success: false, error: "Application not found" });
-    if (!ensureAppAccess(reply, resolved, visitorId)) return;
+    if (!await ensureAppAccess(reply, resolved, visitorId)) return;
     if (!isOwner(resolved, visitorId)) return reply.status(403).send({ success: false, error: "Only the app owner can manage Sub-issues" });
     const result = await addIssueSubIssue(resolved.dbPath, parentIssueId, childIssueId, visitorId);
     if (result === "not_found") return reply.status(404).send({ success: false, error: "Issue not found" });
@@ -1696,7 +1824,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     }
     const resolved = resolveAppDb(pagePath);
     if (!resolved) return reply.status(404).send({ success: false, error: "Application not found" });
-    if (!ensureAppAccess(reply, resolved, visitorId)) return;
+    if (!await ensureAppAccess(reply, resolved, visitorId)) return;
     if (!isOwner(resolved, visitorId)) return reply.status(403).send({ success: false, error: "Only the app owner can manage Sub-issues" });
     if (await removeIssueSubIssue(resolved.dbPath, parentIssueId, childIssueId, visitorId) === "not_found") {
       return reply.status(404).send({ success: false, error: "Sub-issue relationship not found" });
@@ -1715,7 +1843,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     }
     const resolved = resolveAppDb(pagePath);
     if (!resolved) return reply.status(404).send({ success: false, error: "Application not found" });
-    if (!ensureAppAccess(reply, resolved, visitorId)) return;
+    if (!await ensureAppAccess(reply, resolved, visitorId)) return;
     if (!isOwner(resolved, visitorId)) return reply.status(403).send({ success: false, error: "Only the app owner can manage Sub-issues" });
     const result = await reprioritizeIssueSubIssue(resolved.dbPath, parentIssueId, Number(childIssueId), afterIssueId === null ? null : Number(afterIssueId), visitorId);
     if (result === "self_after") return reply.status(400).send({ success: false, error: "A Sub-issue cannot be positioned after itself", code: "sub_issue_self_after" });
@@ -1737,7 +1865,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     }
     const resolved = resolveAppDb(pagePath);
     if (!resolved) return reply.status(404).send({ success: false, error: "Application not found" });
-    if (!ensureAppAccess(reply, resolved, visitorId)) return;
+    if (!await ensureAppAccess(reply, resolved, visitorId)) return;
     if (!isOwner(resolved, visitorId)) return reply.status(403).send({ success: false, error: "Only the app owner can convert Issue tasks" });
 
     const result = await convertIssueTaskToSubIssue(resolved.dbPath, {
@@ -1774,7 +1902,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     }
     const resolved = resolveAppDb(pagePath);
     if (!resolved) return reply.status(404).send({ success: false, error: "Application not found" });
-    if (!ensureAppAccess(reply, resolved, visitorId)) return;
+    if (!await ensureAppAccess(reply, resolved, visitorId)) return;
     if (!isOwner(resolved, visitorId)) return reply.status(403).send({ success: false, error: "Only the app owner can manage Issue dependencies" });
     const result = await addIssueDependency(resolved.dbPath, blockedIssueId, blockingIssueId, visitorId);
     if (result === "not_found") return reply.status(404).send({ success: false, error: "Issue not found" });
@@ -1793,7 +1921,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     }
     const resolved = resolveAppDb(pagePath);
     if (!resolved) return reply.status(404).send({ success: false, error: "Application not found" });
-    if (!ensureAppAccess(reply, resolved, visitorId)) return;
+    if (!await ensureAppAccess(reply, resolved, visitorId)) return;
     if (!isOwner(resolved, visitorId)) return reply.status(403).send({ success: false, error: "Only the app owner can manage Issue dependencies" });
     if (await removeIssueDependency(resolved.dbPath, blockedIssueId, blockingIssueId, visitorId) === "not_found") {
       return reply.status(404).send({ success: false, error: "Issue dependency not found" });
@@ -1812,7 +1940,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     if (!pagePath) return reply.status(400).send({ success: false, error: "pagePath query parameter is required" });
     const resolved = resolveAppDb(pagePath);
     if (!resolved) return reply.status(404).send({ success: false, error: "Application not found" });
-    if (!ensureAppAccess(reply, resolved, visitorId)) return;
+    if (!await ensureAppAccess(reply, resolved, visitorId)) return;
     const comment = await getIssueComment(resolved.dbPath, commentId);
     if (!comment || comment.issue_id !== issueId || comment.deleted_at) {
       return reply.status(404).send({ success: false, error: "Comment not found" });
@@ -1846,7 +1974,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     if (!pagePath || !draftId) return reply.status(400).send({ success: false, error: "pagePath and draftId are required" });
     const resolved = resolveAppDb(pagePath);
     if (!resolved) return reply.status(404).send({ success: false, error: "Application not found" });
-    if (!ensureAppAccess(reply, resolved, visitorId)) return;
+    if (!await ensureAppAccess(reply, resolved, visitorId)) return;
     const expired = await listExpiredUnboundIssueAttachments(
       resolved.dbPath,
       new Date(Date.now() - ISSUE_DRAFT_TTL_MS).toISOString(),
@@ -1919,7 +2047,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     if (!pagePath || !draftId) return reply.status(400).send({ success: false, error: "pagePath and draftId query parameters are required" });
     const resolved = resolveAppDb(pagePath);
     if (!resolved) return reply.status(404).send({ success: false, error: "Application not found" });
-    if (!ensureAppAccess(reply, resolved, visitorId)) return;
+    if (!await ensureAppAccess(reply, resolved, visitorId)) return;
     try {
       const attachment = await runDbTransaction(resolved.dbPath, async () => {
         const released = await releaseUnboundIssueAttachment(resolved.dbPath, {
@@ -1947,7 +2075,7 @@ function parseIssueListQuery(rawQuery: unknown, rawUrl?: string): ParsedIssueLis
     if (!pagePath) return reply.status(400).send({ success: false, error: "pagePath query parameter is required" });
     const resolved = resolveAppDb(pagePath);
     if (!resolved) return reply.status(404).send({ success: false, error: "Application not found" });
-    if (!ensureAppAccess(reply, resolved, visitorId, 403)) return;
+    if (!await ensureAppAccess(reply, resolved, visitorId, 403)) return;
     const attachment = await getIssueAttachment(resolved.dbPath, req.params.attachmentId);
     if (!attachment || attachment.page_path !== pagePath) return reply.status(404).send({ success: false, error: "Attachment not found" });
     if (attachment.issue_id === null && attachment.uploader_id !== visitorId) {

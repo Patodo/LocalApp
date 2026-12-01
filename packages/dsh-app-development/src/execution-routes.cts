@@ -4,7 +4,7 @@ import type { DevelopmentBuilds } from "./builds.cjs";
 import type { DevelopmentPreviews } from "./previews.cjs";
 import type { DevelopmentReleases } from "./releases.cjs";
 export interface DevelopmentExecutionHost {
-  builds: Pick<DevelopmentBuilds, "list" | "start" | "get" | "cancel">;
+  builds: Pick<DevelopmentBuilds, "listAsync" | "startAsync" | "getAsync" | "cancelAsync">;
   previews: DevelopmentPreviews;
   releases: DevelopmentReleases;
   user(request: FastifyRequest): string;
@@ -13,7 +13,7 @@ export function registerDevelopmentExecution(app: FastifyInstance, host: Develop
   const base = "/api/development/projects";
   app.get<{ Params: { id: string } }>(base + "/:id/builds", async (req) => ({
     success: true,
-    data: host.builds.list(req.params.id, host.user(req)),
+    data: await host.builds.listAsync(req.params.id, host.user(req)),
   }));
   app.post<{
     Params: { id: string };
@@ -23,7 +23,7 @@ export function registerDevelopmentExecution(app: FastifyInstance, host: Develop
       throw new DevelopmentError("构建类型无效");
     return {
       success: true,
-      data: host.builds.start(
+      data: await host.builds.startAsync(
         req.params.id,
         host.user(req),
         req.body?.purpose ?? "release",
@@ -34,13 +34,13 @@ export function registerDevelopmentExecution(app: FastifyInstance, host: Develop
     base + "/:id/builds/:buildId",
     async (req) => ({
       success: true,
-      data: host.builds.get(req.params.id, host.user(req), req.params.buildId),
+      data: await host.builds.getAsync(req.params.id, host.user(req), req.params.buildId),
     }),
   );
   app.post<{ Params: { id: string; buildId: string } }>(
     base + "/:id/builds/:buildId/cancel",
     async (req) => {
-      host.builds.cancel(req.params.id, host.user(req), req.params.buildId);
+      await host.builds.cancelAsync(req.params.id, host.user(req), req.params.buildId);
       return { success: true };
     },
   );
@@ -64,7 +64,7 @@ export function registerDevelopmentExecution(app: FastifyInstance, host: Develop
       const readSource = req.body?.readSource ?? req.body?.mode;
       const writeSource = req.body?.writeSource ?? "test";
       if (!readSource || !["test", "production"].includes(readSource) || !["test", "production"].includes(writeSource)) throw new DevelopmentError("数据模式无效");
-      return { success: true, data: host.previews.setDataMode(undefined, host.user(req), req.params.previewId, readSource, writeSource) };
+      return { success: true, data: await host.previews.setDataMode(undefined, host.user(req), req.params.previewId, readSource, writeSource) };
     },
   );
   app.post<{ Params: { previewId: string }; Body: { direction: "test-to-production" | "production-to-test"; confirmed: boolean } }>(
@@ -81,7 +81,7 @@ export function registerDevelopmentExecution(app: FastifyInstance, host: Develop
     base + "/:id/release-target",
     async (req) => ({
       success: true,
-      data: host.releases.target(req.params.id, host.user(req)),
+      data: await host.releases.targetAsync(req.params.id, host.user(req)),
     }),
   );
   app.post<{

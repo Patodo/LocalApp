@@ -6,18 +6,20 @@ export interface AuthUser {
 export interface PasswordUser extends AuthUser {
   password: string; authVersion: number; authGeneration: string; mustChangePassword: boolean;
 }
+type MaybePromise<T> = T | Promise<T>;
+
 export interface AuthenticationHost {
-  findUserByName(name: string): PasswordUser | null;
-  findUserById(id: string): AuthUser | null;
+  findUserByName(name: string): MaybePromise<PasswordUser | null>;
+  findUserById(id: string): MaybePromise<AuthUser | null>;
   comparePassword(password: string, hash: string): Promise<boolean>;
   hashPassword(password: string, rounds: number): Promise<string>;
-  updateUserPasswordAndRevokeSessions(id: string, hash: string, mustChange: boolean, version: number, generation: string): number | null;
-  createAuthSessionForUserVersion(id: string, version: number, generation: string): { token: string; expiresAt: Date } | null;
+  updateUserPasswordAndRevokeSessions(id: string, hash: string, mustChange: boolean, version: number, generation: string): MaybePromise<number | null>;
+  createAuthSessionForUserVersion(id: string, version: number, generation: string): MaybePromise<{ token: string; expiresAt: Date } | null>;
   setAuthSessionCookie(req: FastifyRequest, reply: FastifyReply, token: string, expiresAt: Date): void;
   logout(req: FastifyRequest, reply: FastifyReply): void | Promise<void>;
   verificationUser(req: FastifyRequest): unknown;
   visitorId(req: FastifyRequest): string | null | undefined;
-  validateApiKey(key: string): string | null;
+  validateApiKey(key: string): MaybePromise<string | null>;
 }
 
 const MIN_PASSWORD_LENGTH = 6;
@@ -38,7 +40,7 @@ export async function registerAuthenticationRoutes(app: FastifyInstance, host: A
   }>("/api/auth/login", async (req, reply) => {
     const { username, password } = req.body;
 
-    const user = findUserByName(username);
+    const user = await findUserByName(username);
     if (!user) {
       return reply.status(401).send({ success: false, error: "Invalid credentials" });
     }
@@ -52,7 +54,7 @@ export async function registerAuthenticationRoutes(app: FastifyInstance, host: A
       return reply.status(403).send({ success: false, error: "Password reset required", code: "MUST_CHANGE_PASSWORD" });
     }
 
-    const session = createAuthSessionForUserVersion(user.id, user.authVersion, user.authGeneration);
+    const session = await createAuthSessionForUserVersion(user.id, user.authVersion, user.authGeneration);
     if (!session) {
       return reply.status(401).send({ success: false, error: "Invalid credentials" });
     }
@@ -71,13 +73,13 @@ export async function registerAuthenticationRoutes(app: FastifyInstance, host: A
   }>("/api/auth/force-change-password", async (req, reply) => {
     const { userId, oldPassword, newPassword } = req.body;
 
-    const user = findUserById(userId);
+    const user = await findUserById(userId);
     if (!user) {
       return reply.status(404).send({ success: false, error: "User not found" });
     }
 
     // Need password hash for verification — fetch from name lookup
-    const userWithPassword = findUserByName(user.name);
+    const userWithPassword = await findUserByName(user.name);
     if (!userWithPassword) {
       return reply.status(404).send({ success: false, error: "User not found" });
     }
@@ -92,7 +94,7 @@ export async function registerAuthenticationRoutes(app: FastifyInstance, host: A
     }
 
     const passwordHash = await host.hashPassword(newPassword, 10);
-    const authVersion = updateUserPasswordAndRevokeSessions(
+    const authVersion = await updateUserPasswordAndRevokeSessions(
       userId,
       passwordHash,
       false,
@@ -102,7 +104,7 @@ export async function registerAuthenticationRoutes(app: FastifyInstance, host: A
     if (authVersion === null) {
       return reply.status(409).send({ success: false, error: "Password changed concurrently; retry with the current password" });
     }
-    const session = createAuthSessionForUserVersion(user.id, authVersion, userWithPassword.authGeneration);
+    const session = await createAuthSessionForUserVersion(user.id, authVersion, userWithPassword.authGeneration);
     if (!session) {
       return reply.status(409).send({ success: false, error: "Password changed concurrently; sign in again" });
     }
@@ -130,7 +132,7 @@ export async function registerAuthenticationRoutes(app: FastifyInstance, host: A
     // Try cookie session after the app-scoped verification identity.
     const visitorId = host.visitorId(req);
     if (visitorId) {
-      const user = findUserById(visitorId);
+      const user = await findUserById(visitorId);
       if (user) {
         return { success: true, data: userData(user) };
       }
@@ -139,9 +141,9 @@ export async function registerAuthenticationRoutes(app: FastifyInstance, host: A
     // Try API Key
     const apiKey = req.headers["x-api-key"] as string | undefined;
     if (apiKey) {
-      const userId = host.validateApiKey(apiKey);
+      const userId = await host.validateApiKey(apiKey);
       if (userId) {
-        const user = findUserById(userId);
+        const user = await findUserById(userId);
         if (user) {
           return { success: true, data: userData(user) };
         }

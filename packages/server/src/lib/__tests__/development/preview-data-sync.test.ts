@@ -26,12 +26,13 @@ it('refreshes test database and files from production without modifying producti
  await initContentStorage({dataDir:root,minioEndpoint:'127.0.0.1:1',minioAccessKey:'test',minioSecretKey:'test',minioBucket:'test'});
  await putObject(`owner/demo/0123456789abcdef0123.png`,Buffer.from('production-file'),'image/png');
  const project={id:'project',ownerId:'owner',name:'demo'};
- const store=new DevelopmentPreviews(root,{get:(_id:string,user:string)=>{if(user!=='owner')throw Error('Forbidden');return project;}} as any,{} as any,{cookie:()=>undefined,setCookie:()=>{},authorize:()=>{}});
+ const store=new DevelopmentPreviews(root,{getAsync:(_id:string,user:string)=>{if(user!=='owner')throw Error('Forbidden');return project;}} as any,{} as any,{cookie:()=>undefined,setCookie:()=>{},authorize:()=>{}});
  const preview:Preview={id,projectId:'project',productionOwner:'owner',owner,app:'demo',dataDir:testRoot,expires:Date.now()+60000,origin:'https://preview.example',ticketExpires:0};
  (store as any).previews.set(id,preview);
  await expect(store.syncData('other',id,'production-to-test')).rejects.toThrow('Forbidden');
  await expect(store.syncData('owner',id,'test-to-production')).rejects.toThrow('仅支持');
  const result=await store.syncData('owner',id,'production-to-test');
+ if (!("warning" in result)) throw new Error("Expected the SQLite fixture result");
  expect(result.warning).toContain("1 条外键关联异常");
  expect(result.safetyBackupId).toBeTruthy();expect(listAppBackups(test)).toHaveLength(1);expect(listAppBackups(production)).toHaveLength(0);
  const read=(dir:string)=>{const db=new SQL.Database(fs.readFileSync(path.join(dir,'app.db')));try{return db.exec('SELECT value FROM records')[0].values[0][0];}finally{db.close();}};

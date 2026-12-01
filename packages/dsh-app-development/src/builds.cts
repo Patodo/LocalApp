@@ -2,7 +2,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { sourceBytes, ProjectStore, DevelopmentError } from "./projects.cjs";
+import { sourceBytes, ProjectStore, DevelopmentError, type SourceFile, type SourceVersion } from "./projects.cjs";
 import { developmentTemplateDirectory } from "./template.cjs";
 import { writeAppPackage } from "@localapp/dsh-app-platform/app-package";
 import type { PortablePackageFile } from "@localapp/dsh-app-platform/app-package";
@@ -162,17 +162,31 @@ export class DevelopmentBuilds<Manifest extends BuildManifest = BuildManifest> {
   }
   get(project: string, user: string, id: string): DevelopmentBuild {
     this.projects.get(project, user);
+    return this.readBuild(project, id);
+  }
+  async getAsync(project: string, user: string, id: string) {
+    await this.projects.getAsync(project, user);
+    return this.readBuild(project, id);
+  }
+  private readBuild(project: string, id: string): DevelopmentBuild {
     const file = path.join(this.directory(project, id), "record.json");
     if (!fs.existsSync(file)) throw new DevelopmentError("构建不存在", 404);
     return JSON.parse(fs.readFileSync(file, "utf8"));
   }
   list(project: string, user: string) {
     this.projects.get(project, user);
+    return this.readBuilds(project);
+  }
+  async listAsync(project: string, user: string) {
+    await this.projects.getAsync(project, user);
+    return this.readBuilds(project);
+  }
+  private readBuilds(project: string) {
     const dir = path.join(this.projects.directory, project, "builds");
     return fs.existsSync(dir)
       ? fs
           .readdirSync(dir)
-          .map((id) => this.get(project, user, id))
+          .map((id) => this.readBuild(project, id))
           .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
       : [];
   }
@@ -181,13 +195,31 @@ export class DevelopmentBuilds<Manifest extends BuildManifest = BuildManifest> {
     user: string,
     purpose: "release" | "preview" = "release",
   ) {
-    if (this.stopped) throw new DevelopmentError("构建服务已停止", 503);
     this.projects.assertIdle(project, user);
+    this.assertCapacity(project);
+    const version = this.projects.snapshot(project, user, "构建输入");
+    return this.enqueue(project, user, purpose, version, this.projects.versionFiles(project, user, version.id));
+  }
+  async startAsync(project: string, user: string, purpose: "release" | "preview" = "release") {
+    const unlock = await this.projects.lockAsync(project, user);
+    try {
+      this.assertCapacity(project);
+      const version = await this.projects.snapshotAsync(project, user, "构建输入");
+      const files = await this.projects.versionFilesAsync(project, user, version.id);
+      this.assertCapacity(project);
+      return this.enqueue(project, user, purpose, version, files);
+    } finally {
+      unlock();
+    }
+  }
+  private assertCapacity(project: string) {
+    if (this.stopped) throw new DevelopmentError("构建服务已停止", 503);
     if ([...this.active.values()].some((b) => b.projectId === project))
       throw new DevelopmentError("项目已有构建任务", 409);
     if (this.active.size >= 2)
       throw new DevelopmentError("构建队列已满，请稍后重试", 429);
-    const version = this.projects.snapshot(project, user, "构建输入");
+  }
+  private enqueue(project: string, user: string, purpose: "release" | "preview", version: SourceVersion, files: Record<string, SourceFile>) {
     const b: DevelopmentBuild = {
       id: randomUUID(),
       projectId: project,
@@ -199,9 +231,7 @@ export class DevelopmentBuilds<Manifest extends BuildManifest = BuildManifest> {
     };
     const workspace = path.join(this.directory(project, b.id), "workspace");
     fs.mkdirSync(workspace, { recursive: true, mode: 0o700 });
-    for (const [file, content] of Object.entries(
-      this.projects.versionFiles(project, user, version.id),
-    )) {
+    for (const [file, content] of Object.entries(files)) {
       const target = path.join(workspace, file);
       fs.mkdirSync(path.dirname(target), { recursive: true });
       fs.writeFileSync(target, sourceBytes(content), { mode: 0o600 });
@@ -249,6 +279,10 @@ export class DevelopmentBuilds<Manifest extends BuildManifest = BuildManifest> {
   }
   cancel(project: string, user: string, id: string) {
     this.get(project, user, id);
+    this.active.get(id)?.controller.abort();
+  }
+  async cancelAsync(project: string, user: string, id: string) {
+    await this.getAsync(project, user, id);
     this.active.get(id)?.controller.abort();
   }
   async close() {

@@ -1,7 +1,7 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 
-export function registerShadowSessions(app: FastifyInstance, validateApiKey: (key: string) => string | null) {
+export function registerShadowSessions(app: FastifyInstance, validateApiKey: (key: string) => string | null | Promise<string | null>) {
   const secret = randomBytes(32);
   const lifetime = 15 * 60_000;
   app.addHook("onRequest", async (req, reply) => {
@@ -25,7 +25,7 @@ export function registerShadowSessions(app: FastifyInstance, validateApiKey: (ke
       const allowed = route.startsWith(prefix + "api/") || (readOnly && (
         [entry, entry + "/", prefix.slice(0, -1), manifest, meta, "/api/me"].includes(route) || route.startsWith(prefix)
       ));
-      if (!allowed || session.expires <= Date.now() || validateApiKey(session.apiKey) !== session.id) throw new Error();
+      if (!allowed || session.expires <= Date.now() || await validateApiKey(session.apiKey) !== session.id) throw new Error();
       req.visitorId = session.id;
       req.visitorName = session.owner;
       req.visitorRole = "user";

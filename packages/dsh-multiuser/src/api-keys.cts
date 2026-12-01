@@ -14,7 +14,7 @@ export function apiKeyStorageValue(key: string): string {
   return `${API_KEY_HASH_PREFIX}${digest}:${key.slice(-8)}`;
 }
 
-function maskStoredApiKey(storedKey: string): string {
+export function maskStoredApiKey(storedKey: string): string {
   const suffix = storedKey.startsWith(API_KEY_HASH_PREFIX)
     ? storedKey.slice(storedKey.lastIndexOf(":") + 1)
     : storedKey.slice(-8);

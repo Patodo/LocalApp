@@ -14,14 +14,14 @@ import type {} from "@fastify/cookie";
 export interface VerificationRoutesHost {
   dataDir: string;
   sessions: VerificationSessionStore;
-  keyOwner(key: string): string | null;
+  keyOwner(key: string): string | null | Promise<string | null>;
   publicOrigin(request: FastifyRequest): string | null;
 }
 export async function registerVerification(app: FastifyInstance, host: VerificationRoutesHost) {
   const { keyOwner: validateApiKey, publicOrigin: requestPublicOrigin } = host;
   app.post("/api/verification/sessions", async (req, reply) => {
     const apiKey = req.headers["x-api-key"];
-    const requester = typeof apiKey === "string" ? validateApiKey(apiKey) : null;
+    const requester = typeof apiKey === "string" ? await validateApiKey(apiKey) : null;
     if (!requester) return reply.status(401).send({ success: false, error: "Valid owner API key required" });
 
     const body = req.body as Record<string, unknown> | undefined;
@@ -99,7 +99,7 @@ export async function registerVerification(app: FastifyInstance, host: Verificat
 
   app.get<{ Params: { id: string } }>("/api/verification/sessions/:id", async (req, reply) => {
     const apiKey = req.headers["x-api-key"];
-    const requester = typeof apiKey === "string" ? validateApiKey(apiKey) : null;
+    const requester = typeof apiKey === "string" ? await validateApiKey(apiKey) : null;
     if (!requester) return reply.status(401).send({ success: false, error: "Valid owner API key required" });
     const session = host.sessions.get(req.params.id);
     if (!session) return reply.status(404).send({ success: false, error: "Verification session not found" });
@@ -110,7 +110,7 @@ export async function registerVerification(app: FastifyInstance, host: Verificat
 
   app.post<{ Params: { id: string } }>("/api/verification/sessions/:id/report", async (req, reply) => {
     const apiKey = req.headers["x-api-key"];
-    const requester = typeof apiKey === "string" ? validateApiKey(apiKey) : null;
+    const requester = typeof apiKey === "string" ? await validateApiKey(apiKey) : null;
     if (!requester) return reply.status(401).send({ success: false, error: "Valid owner API key required" });
     const session = host.sessions.get(req.params.id);
     if (!session) return reply.status(404).send({ success: false, error: "Verification session not found" });

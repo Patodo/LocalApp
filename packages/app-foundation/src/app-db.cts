@@ -1480,12 +1480,34 @@ export async function listPotentialDuplicateIssues(
   if (!normalizedTitle || Array.from(body).length < 100) return [];
   await ensureIssueTables(dbPath);
   const db = await getConnection(dbPath);
-  const statement = db.prepare("SELECT id, issue_number, title, description, status, updated_at FROM _issues ORDER BY updated_at DESC, issue_number DESC LIMIT 1000");
+  const statement = db.prepare(`
+    WITH candidates AS (
+      SELECT id, issue_number, title, description, status, updated_at
+      FROM _issues ORDER BY updated_at DESC, issue_number DESC LIMIT 1000
+    )
+    SELECT i.*, COALESCE((SELECT MAX(activity_at) FROM (
+      SELECT i.updated_at AS activity_at
+      UNION ALL SELECT created_at FROM _issue_comments WHERE issue_id=i.id AND deleted_at IS NULL
+      UNION ALL SELECT created_at FROM _issue_events WHERE issue_id=i.id AND event_type NOT IN ('subscribed', 'unsubscribed')
+    )), i.updated_at) AS last_activity_at FROM candidates i`);
+  const rows: PotentialDuplicateCandidate[] = [];
+  while (statement.step()) rows.push(statement.getAsObject() as unknown as PotentialDuplicateCandidate);
+  statement.free();
+  return rankPotentialDuplicateIssues(title, body, rows, limit);
+}
+
+export type PotentialDuplicateCandidate = Pick<IssueRecord, "id" | "issue_number" | "title" | "description" | "status" | "updated_at"> &
+  { last_activity_at: string };
+
+export function rankPotentialDuplicateIssues(
+  title: string, body: string, rows: Iterable<PotentialDuplicateCandidate>, limit = 3,
+): PotentialDuplicateIssue[] {
+  const normalizedTitle = normalizePotentialDuplicateText(title);
+  if (!normalizedTitle || Array.from(body).length < 100) return [];
   const queryTitleTokens = potentialDuplicateTokens(title);
   const queryBodyTokens = potentialDuplicateTokens(body);
   const candidates: Array<PotentialDuplicateIssue & { sort_updated_at: string }> = [];
-  while (statement.step()) {
-    const row = statement.getAsObject() as unknown as Pick<IssueRecord, "id" | "issue_number" | "title" | "description" | "status" | "updated_at">;
+  for (const row of rows) {
     const normalizedCandidateTitle = normalizePotentialDuplicateText(row.title);
     const candidateTitleTokens = potentialDuplicateTokens(row.title);
     const candidateBodyTokens = potentialDuplicateTokens(`${row.title} ${row.description}`);
@@ -1496,15 +1518,6 @@ export async function listPotentialDuplicateIssues(
       : normalizedCandidateTitle.includes(normalizedTitle) || normalizedTitle.includes(normalizedCandidateTitle) ? 0.9 : 0;
     const score = Math.min(1, Math.max(titleContainment, titleCoverage * 0.75 + bodyCoverage * 0.25));
     if (score < 0.18) continue;
-    const activityStmt = db.prepare(`
-      SELECT MAX(activity_at) AS last_activity_at FROM (
-        SELECT updated_at AS activity_at FROM _issues WHERE id = ?
-        UNION ALL SELECT created_at FROM _issue_comments WHERE issue_id = ? AND deleted_at IS NULL
-        UNION ALL SELECT created_at FROM _issue_events WHERE issue_id = ? AND event_type NOT IN ('subscribed', 'unsubscribed')
-      )`);
-    activityStmt.bind([row.id, row.id, row.id]);
-    const lastActivityAt = activityStmt.step() ? String(activityStmt.getAsObject().last_activity_at ?? row.updated_at) : row.updated_at;
-    activityStmt.free();
     const matchedIn = titleCoverage > 0 || titleContainment > 0
       ? bodyCoverage > 0 ? "title,body" as const : "title" as const
       : "body" as const;
@@ -1514,13 +1527,12 @@ export async function listPotentialDuplicateIssues(
       title: row.title,
       status: row.status,
       updated_at: row.updated_at,
-      last_activity_at: lastActivityAt,
+      last_activity_at: row.last_activity_at,
       score: Number(score.toFixed(4)),
       matched_in: matchedIn,
       sort_updated_at: row.updated_at,
     });
   }
-  statement.free();
   return candidates
     .sort((left, right) => right.score - left.score || right.sort_updated_at.localeCompare(left.sort_updated_at) || right.issue_number - left.issue_number)
     .slice(0, Math.min(Math.max(limit, 1), 3))
@@ -2101,6 +2113,30 @@ export async function convertIssueTaskToSubIssue(
   },
 ): Promise<ConvertIssueTaskToSubIssueResult> {
   await ensureIssueTables(dbPath);
+  return convertIssueTaskInStore(dbPath, input, {
+    runDbTransaction, getIssueById, insertIssue, insertIssueEvent, setIssueSubscription, addIssueSubIssue,
+    insertIssueRevision, updateIssue, reconcileIssueCrossReferences, replaceIssueMentions,
+  });
+}
+
+export interface IssueTaskConversionStore {
+  runDbTransaction: typeof runDbTransaction;
+  getIssueById: typeof getIssueById;
+  insertIssue: typeof insertIssue;
+  insertIssueEvent: typeof insertIssueEvent;
+  setIssueSubscription: typeof setIssueSubscription;
+  addIssueSubIssue: typeof addIssueSubIssue;
+  insertIssueRevision: typeof insertIssueRevision;
+  updateIssue: typeof updateIssue;
+  reconcileIssueCrossReferences: typeof reconcileIssueCrossReferences;
+  replaceIssueMentions: typeof replaceIssueMentions;
+}
+
+export async function convertIssueTaskInStore(
+  dbPath: string, input: Parameters<typeof convertIssueTaskToSubIssue>[1], store: IssueTaskConversionStore,
+): Promise<ConvertIssueTaskToSubIssueResult> {
+  const { runDbTransaction, getIssueById, insertIssue, insertIssueEvent, setIssueSubscription, addIssueSubIssue,
+    insertIssueRevision, updateIssue, reconcileIssueCrossReferences, replaceIssueMentions } = store;
   try {
     return await runDbTransaction(dbPath, async () => {
       const parent = await getIssueById(dbPath, input.parentIssueId);

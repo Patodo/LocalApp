@@ -39,7 +39,7 @@ function canonicalMyPage(req: FastifyRequest, sub: string): CanonicalMyPage | nu
 export interface PersonalPagesHost {
   webRoot: string;
   visitor(request: FastifyRequest): string | null | undefined;
-  userRole(userId: string): string | null;
+  userRole(userId: string): string | null | Promise<string | null>;
 }
 export async function registerPersonalPages(app: FastifyInstance, host: PersonalPagesHost) {
   const webOutDir = host.webRoot;
@@ -60,7 +60,7 @@ export async function registerPersonalPages(app: FastifyInstance, host: Personal
     }
 
     if (ADMIN_PAGES.has(canonical.page)) {
-      const role = host.userRole(visitorId);
+      const role = await host.userRole(visitorId);
       if (role !== "admin") return reply.redirect("/");
     }
 

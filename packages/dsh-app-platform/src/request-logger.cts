@@ -1,5 +1,9 @@
 import type { RequestLogEntry, PageViewEntry, AnalyticsStore } from "./analytics.cjs";
-export interface RequestLoggerHost extends Pick<AnalyticsStore, "insertRequestLogs" | "insertPageViews"> { onError(error: unknown): void }
+export type RequestLoggerHost = {
+  onError(error: unknown): void;
+} & (Pick<AnalyticsStore, "insertRequestLogs" | "insertPageViews"> | {
+  writeBatch(requests: RequestLogEntry[], views: PageViewEntry[]): Promise<void>;
+});
 const FLUSH_INTERVAL_MS = 5_000;
 const MAX_BUFFER_SIZE = 100;
 export class RequestLogger {
@@ -7,12 +11,26 @@ export class RequestLogger {
   private pageViewBuffer: PageViewEntry[] = [];
   private readonly recentRequestBuffer: Array<{ scope: string | null; entry: RequestLogEntry }> = [];
   private timer: ReturnType<typeof setInterval> | null = null;
+  private pending: Promise<void> | null = null;
   constructor(private readonly host: RequestLoggerHost) {}
   private flush(): void {
+    if (this.pending) return;
     const requests = this.requestBuffer;
     const views = this.pageViewBuffer;
     this.requestBuffer = [];
     this.pageViewBuffer = [];
+    if ("writeBatch" in this.host) {
+      if (!requests.length && !views.length) return;
+      this.pending = this.host.writeBatch(requests, views)
+        .catch((error: unknown) => this.host.onError(error))
+        .finally(() => {
+          this.pending = null;
+          if (this.requestBuffer.length >= MAX_BUFFER_SIZE || this.pageViewBuffer.length >= MAX_BUFFER_SIZE) {
+            this.flush();
+          }
+        });
+      return;
+    }
     try {
       this.host.insertRequestLogs(requests);
       this.host.insertPageViews(views);
@@ -48,11 +66,19 @@ export class RequestLogger {
     this.timer = setInterval(() => this.flush(), FLUSH_INTERVAL_MS);
   }
 
-  stopRequestLogger(): void {
+  stopRequestLogger(): void | Promise<void> {
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
     }
     this.flush();
+    if (this.pending) return this.drain();
+  }
+
+  private async drain(): Promise<void> {
+    while (this.pending) {
+      await this.pending;
+      this.flush();
+    }
   }
 }

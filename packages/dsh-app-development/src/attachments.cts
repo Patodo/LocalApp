@@ -13,7 +13,7 @@ export class DevelopmentAttachments {
   app.post<{ Params: { id: string } }>(
     base + "/:id/attachments",
     async (req) => {
-      const unlock = projects.lock(req.params.id, host.user(req));
+      const unlock = await projects.lockAsync(req.params.id, host.user(req));
       try {
         const root = path.join(
           projects.directory,
@@ -46,7 +46,7 @@ export class DevelopmentAttachments {
         const safeName = !name || name === "." || name === ".." ? "file" : name;
         const relative = `.localapp-attachments/${id}/${safeName}`;
         const filename = resolveWorkspacePath(
-          projects.workspace(req.params.id, host.user(req)),
+          await projects.workspaceAsync(req.params.id, host.user(req)),
           relative,
         );
         fs.mkdirSync(path.dirname(filename), { recursive: true, mode: 0o700 });
@@ -63,8 +63,8 @@ export class DevelopmentAttachments {
     },
   );
   }
-  prompt(project: string, user: string, ids: unknown) {
-    this.projects.get(project, user);
+  async prompt(project: string, user: string, ids: unknown) {
+    const root = await this.projects.workspaceAsync(project, user);
     if (ids === undefined) return "";
     if (
       !Array.isArray(ids) ||
@@ -83,7 +83,7 @@ export class DevelopmentAttachments {
         if (!fs.existsSync(meta)) throw new DevelopmentError("附件不存在", 404);
         const file = JSON.parse(fs.readFileSync(meta, "utf8"));
         const filename = resolveWorkspacePath(
-          this.projects.workspace(project, user),
+          root,
           file.path,
         );
         if (!fs.existsSync(filename))

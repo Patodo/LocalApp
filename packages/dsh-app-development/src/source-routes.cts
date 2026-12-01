@@ -31,7 +31,7 @@ export async function registerDevelopmentSource(app: FastifyInstance, host: Deve
         return {
           success: true,
           data:
-            projects.list(host.user(req)).find((p) => p.name === req.params.name) ??
+            (await projects.listAsync(host.user(req))).find((p) => p.name === req.params.name) ??
             null,
         };
       },
@@ -74,12 +74,12 @@ export async function registerDevelopmentSource(app: FastifyInstance, host: Deve
         );
       return {
         success: true,
-        data: projects.create(host.user(req), req.params.name, files),
+        data: await projects.createAsync(host.user(req), req.params.name, files),
       };
     });
   }
   app.get<{ Params: { id: string } }>(base + "/:id/source", async (req) => {
-    return { success: true, data: projects.exportSource(req.params.id, host.user(req)) };
+    return { success: true, data: await projects.exportSourceAsync(req.params.id, host.user(req)) };
   });
   app.post<{
     Params: { id: string };
@@ -87,7 +87,7 @@ export async function registerDevelopmentSource(app: FastifyInstance, host: Deve
   }>(base + "/:id/source", { bodyLimit: 40 * 1024 * 1024 }, async (req) => {
     return {
       success: true,
-      data: projects.replaceSource(
+      data: await projects.replaceSourceAsync(
         req.params.id,
         host.user(req),
         req.body.files,

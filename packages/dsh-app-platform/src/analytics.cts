@@ -16,6 +16,18 @@ export interface PageViewEntry {
   userId?: string | null;
 }
 
+export interface AnalyticsReader {
+  overview(days: number): Promise<{
+    totalRequests: number;
+    uniqueVisitors: number;
+    pageViews: number;
+    avgResponseMs: number;
+    errorRate: number;
+  }>;
+  trends(days: number): Promise<Array<{ date: string; requests: number; pageViews: number; newUsers: number }>>;
+  pages(days: number, limit: number): Promise<Array<{ pagePath: string; views: number; uniqueVisitors: number }>>;
+}
+
 export function initializeAnalyticsSchema(db: Database): void {
   db.run(`
     CREATE TABLE IF NOT EXISTS request_logs (

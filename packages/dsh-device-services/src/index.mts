@@ -33,7 +33,7 @@ export default class Contribution extends Service {
         app.register(async (scope) => host.device.register(scope));
         app.register(async (scope) => this.registerDeviceControl(scope, host.control));
     }
-    registerNotificationRoutes(app: FastifyInstance, store: DeviceNotificationSourceStore, host: Parameters<typeof registerDeviceNotifications>[2]) {
+    registerNotificationRoutes(app: FastifyInstance, store: Parameters<typeof registerDeviceNotifications>[1], host: Parameters<typeof registerDeviceNotifications>[2]) {
         this.assertActive();
         app.register(async (scope) => {
             scope.removeContentTypeParser("application/json");

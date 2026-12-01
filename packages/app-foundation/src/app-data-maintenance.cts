@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
 import { AppDataError } from "./app-data-errors.cjs";
 import { isCurrentDbQueueOwner, withDbQueue } from "./app-db.cjs";
@@ -5,10 +7,22 @@ import { isCurrentDbQueueOwner, withDbQueue } from "./app-db.cjs";
 const activeMaintenance = new Set<string>();
 const reservedMaintenance = new Set<string>();
 const activeObjectWrites = new Map<string, number>();
+const activeWriteScope = new AsyncLocalStorage<{ key: string; active: boolean }>();
 const objectWriteWaiters = new Map<string, Array<() => void>>();
 
 function keyFor(pageDir: string): string {
   return path.resolve(pageDir);
+}
+
+export function postgresImportGuardPath(pageDir: string): string {
+  return path.join(pageDir,".data-operations","postgres-import","restore-in-progress");
+}
+
+function assertNoPendingImport(pageDir: string): void {
+  if (fs.existsSync(postgresImportGuardPath(pageDir))) {
+    throw Object.assign(new AppDataError("APP_DATA_MAINTENANCE","Recover the interrupted PostgreSQL import before making changes"),
+      { statusCode:409 });
+  }
 }
 
 export function isAppDataMaintenanceActive(pageDir: string): boolean {
@@ -17,8 +31,9 @@ export function isAppDataMaintenanceActive(pageDir: string): boolean {
 
 export function assertAppDataWritable(pageDir: string, ownsDatabaseQueue = false): void {
   const key = keyFor(pageDir);
+  assertNoPendingImport(key);
   if (activeMaintenance.has(key) || (reservedMaintenance.has(key) && !ownsDatabaseQueue)) {
-    throw new AppDataError("APP_DATA_MAINTENANCE", "Application data is temporarily read-only during maintenance");
+    throw Object.assign(new AppDataError("APP_DATA_MAINTENANCE","Application data is temporarily read-only during maintenance"),{statusCode:409});
   }
 }
 
@@ -33,13 +48,18 @@ function waitForObjectWrites(key: string): Promise<void> {
 
 export async function withAppDataObjectWrite<T>(pageDir: string, operation: () => Promise<T>): Promise<T> {
   const key = keyFor(pageDir);
+  const scope = activeWriteScope.getStore();
+  if (scope?.active && scope.key === key) return operation();
+  assertNoPendingImport(key);
   if (reservedMaintenance.has(key) && !isCurrentDbQueueOwner(path.join(key, "app.db"))) {
-    throw new AppDataError("APP_DATA_MAINTENANCE", "Application data is temporarily read-only during maintenance");
+    throw Object.assign(new AppDataError("APP_DATA_MAINTENANCE","Application data is temporarily read-only during maintenance"),{statusCode:409});
   }
   activeObjectWrites.set(key, (activeObjectWrites.get(key) ?? 0) + 1);
+  const nextScope = {key,active:true};
   try {
-    return await operation();
+    return await activeWriteScope.run(nextScope,operation);
   } finally {
+    nextScope.active = false;
     const remaining = (activeObjectWrites.get(key) ?? 1) - 1;
     if (remaining > 0) activeObjectWrites.set(key, remaining);
     else {
@@ -50,8 +70,11 @@ export async function withAppDataObjectWrite<T>(pageDir: string, operation: () =
   }
 }
 
-export async function withAppDataMaintenance<T>(pageDir: string, operation: () => Promise<T>): Promise<T> {
+export async function withAppDataMaintenance<T>(pageDir: string, operation: () => Promise<T>,
+  options: { recoverPostgresImport?: boolean } = {},
+): Promise<T> {
   const key = keyFor(pageDir);
+  if (!options.recoverPostgresImport) assertNoPendingImport(key);
   if (reservedMaintenance.has(key)) {
     throw new AppDataError("APP_DATA_OPERATION_BUSY", "Another data operation is already running");
   }

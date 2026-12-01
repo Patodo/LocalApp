@@ -37,30 +37,30 @@ it('keeps previews separate on one host and blocks platform and other-preview ac
   expect((await app.inject({url:`/${b.owner}/test/`,headers})).statusCode).toBe(410);
  }finally{await app.close();}
 });
-it('allows only the project owner to switch the same preview back and forth',()=>{
+it('allows only the project owner to switch the same preview back and forth',async()=>{
  const project={id:'project',ownerId:'owner',name:'test'};
- const store=new DevelopmentPreviews(root,{get:(_id:string,user:string)=>{if(user!=='owner')throw Error('Forbidden');return project;}} as any,{} as any,{cookie:()=>undefined,setCookie:()=>{},authorize:()=>{}});
+ const store=new DevelopmentPreviews(root,{getAsync:(_id:string,user:string)=>{if(user!=='owner')throw Error('Forbidden');return project;}} as any,{} as any,{cookie:()=>undefined,setCookie:()=>{},authorize:()=>{}});
  const id='c'.repeat(32);
  const preview:Preview={id,projectId:project.id,productionOwner:'owner',dataMode:'test',owner:'preview'+id,app:'test',dataDir:root,expires:Date.now()+60000,origin:'https://apps.example.com:60014',ticketExpires:0};
  (store as any).previews.set(id,preview);
- expect(()=>store.setDataMode(undefined,'other',id,'production')).toThrow('Forbidden');
- expect(()=>store.setDataMode(undefined,'owner',id,'production')).toThrow('尚未上线');
+ await expect(store.setDataMode(undefined,'other',id,'production')).rejects.toThrow('Forbidden');
+ await expect(store.setDataMode(undefined,'owner',id,'production')).rejects.toThrow('尚未上线');
  fs.mkdirSync(path.join(root,'owner/test'),{recursive:true});
  fs.writeFileSync(path.join(root,'owner/test/meta.json'),JSON.stringify({versions:[]}));
- expect(store.setDataMode(undefined,'owner',id,'production').id).toBe(id);
+ expect((await store.setDataMode(undefined,'owner',id,'production')).id).toBe(id);
  expect(preview.dataMode).toBe('production');
- expect(store.setDataMode(undefined,'owner',id,'test','production').writeSource).toBe('production');
+ expect((await store.setDataMode(undefined,'owner',id,'test','production')).writeSource).toBe('production');
  expect(preview.readSource).toBe('test');
- expect(store.setDataMode(undefined,'owner',id,'test').id).toBe(id);
+ expect((await store.setDataMode(undefined,'owner',id,'test')).id).toBe(id);
  expect(preview.dataMode).toBe('test');
 });
-it('locks automated verification previews to test reads and writes',()=>{
+it('locks automated verification previews to test reads and writes',async()=>{
  const project={id:'project',ownerId:'owner',name:'test'};
- const store=new DevelopmentPreviews(root,{get:()=>project} as any,{} as any,{cookie:()=>undefined,setCookie:()=>{},authorize:()=>{}});
+ const store=new DevelopmentPreviews(root,{getAsync:()=>project} as any,{} as any,{cookie:()=>undefined,setCookie:()=>{},authorize:()=>{}});
  fs.mkdirSync(path.join(root,'owner/test'),{recursive:true});fs.writeFileSync(path.join(root,'owner/test/meta.json'),JSON.stringify({versions:[]}));
  const id='f'.repeat(32),preview:Preview={id,verification:true,projectId:'project',productionOwner:'owner',dataMode:'test',owner:'preview'+id,app:'test',dataDir:root,expires:Date.now()+60000,origin:'https://apps.example.com:60014',ticketExpires:0};
  (store as any).previews.set(id,preview);
- expect(()=>store.setDataMode('project','owner',id,'production')).toThrow('只能使用测试');
- expect(()=>store.setDataMode('project','owner',id,'test','production')).toThrow('只能使用测试');
- expect(store.setDataMode('project','owner',id,'test','test')).toMatchObject({readSource:'test',writeSource:'test'});
+ await expect(store.setDataMode('project','owner',id,'production')).rejects.toThrow('只能使用测试');
+ await expect(store.setDataMode('project','owner',id,'test','production')).rejects.toThrow('只能使用测试');
+ await expect(store.setDataMode('project','owner',id,'test','test')).resolves.toMatchObject({readSource:'test',writeSource:'test'});
 });

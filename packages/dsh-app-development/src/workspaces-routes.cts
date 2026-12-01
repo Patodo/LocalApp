@@ -10,6 +10,7 @@ export interface WorkspaceRouteStore {
   workspaceDir: string;
   archiveLimits: { maxCompressedBytes: number };
   list(user: string): unknown;
+  listAsync?(user: string): Promise<unknown>;
   create(input: { name: string; ownerId: string }): Promise<unknown>;
   clone(input: { name: string; repositoryUrl: string; ownerId: string; signal: AbortSignal }): Promise<unknown>;
   importArchive(input: { name: string; ownerId: string; archivePath: string }): Promise<unknown>;
@@ -22,16 +23,16 @@ export interface WorkspaceRouteStore {
 export interface WorkspaceRoutesHost {
   store: WorkspaceRouteStore;
   user(request: import("fastify").FastifyRequest): string;
-  isAdministrator(user: string): boolean;
+  isAdministrator(user: string): boolean | Promise<boolean>;
 }
 export async function registerWorkspaces(app: FastifyInstance, host: WorkspaceRoutesHost): Promise<void> {
   const workspaceStore = host.store;
-  const requireExecutionAdmin = (user: string, reply: FastifyReply) => {
-    if (host.isAdministrator(user)) return true;
+  const requireExecutionAdmin = async (user: string, reply: FastifyReply) => {
+    if (await host.isAdministrator(user)) return true;
     reply.status(403).send({ success: false, error: "Administrator execution required" });
     return false;
   };
-  app.get("/api/workspaces", async (request) => ({ success: true, data: workspaceStore.list(host.user(request)) }));
+  app.get("/api/workspaces", async (request) => ({ success: true, data: await (workspaceStore.listAsync?.(host.user(request)) ?? workspaceStore.list(host.user(request))) }));
 
   app.post("/api/workspaces", async (request, reply) => {
     try {
@@ -44,7 +45,7 @@ export async function registerWorkspaces(app: FastifyInstance, host: WorkspaceRo
   });
 
   app.post("/api/workspaces/clone", async (request, reply) => {
-    if (!requireExecutionAdmin(host.user(request), reply)) return;
+    if (!await requireExecutionAdmin(host.user(request), reply)) return;
     const abort = new AbortController();
     let complete = false;
     const cancel = () => { if (!complete) abort.abort(); };
@@ -147,7 +148,7 @@ export async function registerWorkspaces(app: FastifyInstance, host: WorkspaceRo
   });
 
   app.post("/api/workspaces/:id/build", async (request, reply) => {
-    if (!requireExecutionAdmin(host.user(request), reply)) return;
+    if (!await requireExecutionAdmin(host.user(request), reply)) return;
     try {
       const task = await workspaceStore.build((request.params as { id: string }).id, host.user(request));
       return reply.status(201).send({ success: true, data: task });
@@ -157,7 +158,7 @@ export async function registerWorkspaces(app: FastifyInstance, host: WorkspaceRo
   });
 
   app.post("/api/workspaces/:id/install", async (request, reply) => {
-    if (!requireExecutionAdmin(host.user(request), reply)) return;
+    if (!await requireExecutionAdmin(host.user(request), reply)) return;
     try {
       const task = await workspaceStore.install((request.params as { id: string }).id, host.user(request));
       return reply.status(201).send({ success: true, data: task });

@@ -46,6 +46,55 @@ interface PreparedNotificationRecord {
   data: string | null;
 }
 
+export function prepareNotificationBatch(records: readonly NotificationRecord[]) {
+  return records.map((record, originalIndex) => ({
+    ...validateNotificationRecord(record),
+    originalIndex,
+  })).sort((left, right) => {
+    if (left.userId < right.userId) return -1;
+    if (left.userId > right.userId) return 1;
+    return left.originalIndex - right.originalIndex;
+  });
+}
+
+function validateNotificationRecord(record: NotificationRecord): PreparedNotificationRecord {
+  if (!record || typeof record !== "object") throw new TypeError("Notification record is required");
+  for (const [name, value] of [
+    ["userId", record.userId],
+    ["appOwner", record.appOwner],
+    ["appName", record.appName],
+    ["title", record.title],
+  ] as const) {
+    if (typeof value !== "string" || value.length === 0) {
+      throw new TypeError(`Notification ${name} must be a non-empty string`);
+    }
+  }
+  if (record.body !== undefined && typeof record.body !== "string") {
+    throw new TypeError("Notification body must be a string");
+  }
+  if (record.url !== undefined && !validateRelativeUrl(record.url)) {
+    throw new TypeError("Notification URL must be a safe same-origin relative path");
+  }
+  if (record.priority !== "normal" && record.priority !== "high") {
+    throw new TypeError("Notification priority must be normal or high");
+  }
+  let data: string | null = null;
+  if (record.data !== undefined) {
+    data = JSON.stringify(record.data);
+    if (data === undefined) throw new TypeError("Notification data must be JSON serializable");
+  }
+  return {
+    userId: record.userId,
+    appOwner: record.appOwner,
+    appName: record.appName,
+    title: record.title,
+    body: record.body ?? null,
+    url: record.url ?? null,
+    priority: record.priority,
+    data,
+  };
+}
+
 const DELIVERY_SELECT = `
   id, user_id, app_owner, app_name, title, body, url, priority, created_at,
   delivery_seq, delivery_eligible
@@ -78,14 +127,7 @@ export class NotificationDeliveryStore {
       throw new Error("Notification delivery commit is already in progress");
     }
 
-    const prepared = records.map((record, originalIndex) => ({
-      ...this.validateRecord(record),
-      originalIndex,
-    })).sort((left, right) => {
-      if (left.userId < right.userId) return -1;
-      if (left.userId > right.userId) return 1;
-      return left.originalIndex - right.originalIndex;
-    });
+    const prepared = prepareNotificationBatch(records);
     const db = this.persistence.database();
     const now = new Date().toISOString();
     const inserted: Array<{ id: string; userId: string }> = [];
@@ -236,44 +278,6 @@ export class NotificationDeliveryStore {
       snapshotHighWater,
       hasMore: omittedCount > 0,
       omittedCount,
-    };
-  }
-
-  private validateRecord(record: NotificationRecord): PreparedNotificationRecord {
-    if (!record || typeof record !== "object") throw new TypeError("Notification record is required");
-    for (const [name, value] of [
-      ["userId", record.userId],
-      ["appOwner", record.appOwner],
-      ["appName", record.appName],
-      ["title", record.title],
-    ] as const) {
-      if (typeof value !== "string" || value.length === 0) {
-        throw new TypeError(`Notification ${name} must be a non-empty string`);
-      }
-    }
-    if (record.body !== undefined && typeof record.body !== "string") {
-      throw new TypeError("Notification body must be a string");
-    }
-    if (record.url !== undefined && !validateRelativeUrl(record.url)) {
-      throw new TypeError("Notification URL must be a safe same-origin relative path");
-    }
-    if (record.priority !== "normal" && record.priority !== "high") {
-      throw new TypeError("Notification priority must be normal or high");
-    }
-    let data: string | null = null;
-    if (record.data !== undefined) {
-      data = JSON.stringify(record.data);
-      if (data === undefined) throw new TypeError("Notification data must be JSON serializable");
-    }
-    return {
-      userId: record.userId,
-      appOwner: record.appOwner,
-      appName: record.appName,
-      title: record.title,
-      body: record.body ?? null,
-      url: record.url ?? null,
-      priority: record.priority,
-      data,
     };
   }
 

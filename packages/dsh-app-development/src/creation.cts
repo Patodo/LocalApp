@@ -23,29 +23,34 @@ export class ApplicationCreations {
   constructor(
     private dataDir: string,
     private projects: ProjectStore,
+    private readonly verifyPostgresMigrations?: Parameters<typeof installAppPackage>[0]["verifyPostgresMigrations"],
   ) {}
-  private file(id: string, user: string) {
-    this.projects.get(id, user);
+  private file(id: string) {
     return path.join(this.projects.directory, id, "creation.json");
   }
-  get(id: string, user: string): Creation {
-    const file = this.file(id, user);
-    if (!fs.existsSync(file)) throw new DevelopmentError("创建会话不存在", 404);
-    return JSON.parse(fs.readFileSync(file, "utf8"));
+  private read(id: string): Creation | undefined {
+    const file = this.file(id);
+    return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : undefined;
   }
-  list(user: string) {
-    return this.projects.list(user, true).flatMap(project => {
-      if (!fs.existsSync(this.file(project.id, user))) return [];
-      const creation = this.get(project.id, user);
-      return creation.state === "ready" ? [] : [{ ...creation, createdAt: project.createdAt }];
+  async get(id: string, user: string): Promise<Creation> {
+    await this.projects.getAsync(id, user);
+    const creation = this.read(id);
+    if (!creation) throw new DevelopmentError("创建会话不存在", 404);
+    return creation;
+  }
+  async list(user: string) {
+    return (await this.projects.listAsync(user, true)).flatMap(project => {
+      const creation = this.read(project.id);
+      return creation && creation.state !== "ready" ? [{ ...creation, createdAt: project.createdAt }] : [];
     });
   }
-  isPlanning(id: string, user: string) {
-    const file = this.file(id, user);
-    return fs.existsSync(file) && this.get(id, user).state !== "ready";
+  async isPlanning(id: string, user: string) {
+    await this.projects.getAsync(id, user);
+    const creation = this.read(id);
+    return Boolean(creation && creation.state !== "ready");
   }
-  private save(record: Creation, user: string) {
-    const file = this.file(record.projectId, user),
+  private save(record: Creation) {
+    const file = this.file(record.projectId),
       temporary = file + "." + randomUUID();
     fs.writeFileSync(temporary, JSON.stringify(record), {
       flag: "wx",
@@ -53,20 +58,20 @@ export class ApplicationCreations {
     });
     fs.renameSync(temporary, file);
   }
-  create(user: string, providerId: string) {
+  async create(user: string, providerId: string) {
     const name = "draft-" + randomUUID();
-    const project = this.projects.create(user, name, templateSource(name));
+    const project = await this.projects.createAsync(user, name, templateSource(name));
     const record: Creation = {
       projectId: project.id,
       sessionId: randomUUID(),
       providerId,
       state: "planning",
     };
-    this.save(record, user);
+    this.save(record);
     return record;
   }
-  propose(id: string, user: string, value: unknown) {
-    const record = this.get(id, user),
+  async propose(id: string, user: string, value: unknown) {
+    const record = await this.get(id, user),
       proposal = value as { name: string; description: string };
     if (record.state !== "planning")
       throw new DevelopmentError("应用已进入创建阶段", 409);
@@ -81,27 +86,27 @@ export class ApplicationCreations {
       throw new DevelopmentError("应用名称或需求摘要无效");
     if (
       readPageMeta(this.dataDir, user, proposal.name) ||
-      this.projects.list(user).some((p) => p.name === proposal.name)
+      (await this.projects.listAsync(user)).some((p) => p.name === proposal.name)
     )
       throw new DevelopmentError("应用名称已存在，请选择其他名称", 409);
     record.proposal = {
       name: proposal.name,
       description: proposal.description,
     };
-    this.save(record, user);
+    this.save(record);
     return record.proposal;
   }
-  invalidateProposal(id: string, user: string) {
-    const record = this.get(id, user);
+  async invalidateProposal(id: string, user: string) {
+    const record = await this.get(id, user);
     if (record.state !== "planning")
       throw new DevelopmentError("应用已创建", 409);
     delete record.proposal;
-    this.save(record, user);
+    this.save(record);
   }
   async confirm(id: string, user: string, name: string) {
-    const unlock = this.projects.lock(id, user);
+    const unlock = await this.projects.lockAsync(id, user);
     try {
-      const record = this.get(id, user);
+      const record = await this.get(id, user);
       if (record.state === "ready") {
         if (record.proposal?.name !== name)
           throw new DevelopmentError("应用已使用其他名称创建", 409);
@@ -118,8 +123,8 @@ export class ApplicationCreations {
       )
         throw new DevelopmentError("应用名称已存在，不能覆盖", 409);
       record.state = "creating";
-      this.save(record, user);
-      this.projects.nameDraft(id, user, name, record.proposal.description);
+      this.save(record);
+      await this.projects.nameDraftAsync(id, user, name, record.proposal.description);
       const outputPath = path.join(
         this.projects.directory,
         id,
@@ -127,7 +132,7 @@ export class ApplicationCreations {
       );
       if (!fs.existsSync(outputPath)) {
         const manifest = JSON.parse(
-          this.projects.read(id, user, "manifest.json").content,
+          (await this.projects.readAsync(id, user, "manifest.json")).content,
         );
         // This fixed initial screen contains no application-controlled executable code.
         const script = `const root=document.getElementById('root');const main=document.createElement('main');main.style.cssText='max-width:960px;margin:80px auto;padding:32px;font-family:system-ui';const h=document.createElement('h1');h.textContent=${JSON.stringify(name)};const p=document.createElement('p');p.textContent='应用已创建。在下方对话中继续开发，预览会显示在这里。';const detail=document.createElement('p');detail.textContent=${JSON.stringify(record.proposal.description)};detail.style.color='#737373';main.append(h,p,detail);root?.replaceChildren(main);`;
@@ -145,7 +150,7 @@ export class ApplicationCreations {
           { path: "dist/starter.js", content: Buffer.from(script) },
         ];
         for (const [file, content] of Object.entries(
-          this.projects.sourceFiles(id, user),
+          await this.projects.sourceFilesAsync(id, user),
         ))
           if (
             /^migrations\/[^/]+\.sql$/.test(file) ||
@@ -170,25 +175,26 @@ export class ApplicationCreations {
         });
       }
       record.starterDigest = (await inspectAppPackage(outputPath)).digest;
-      this.save(record, user);
+      this.save(record);
       if (!existing)
         await installAppPackage({
           dataDir: this.dataDir,
+          verifyPostgresMigrations: this.verifyPostgresMigrations,
           ownerId: user,
           packagePath: outputPath,
           expectedLocalVersion: 0,
         });
       record.state = "ready";
       record.url = `/${user}/${name}/?creation=${id}`;
-      this.save(record, user);
+      this.save(record);
       return record;
     } finally {
       unlock();
     }
   }
-  continue(id: string, user: string, sessionId: string) {
-    const prompt=this.continuationPrompt(id,user,sessionId);
-    const record = this.get(id, user);
+  async continue(id: string, user: string, sessionId: string) {
+    const prompt=await this.continuationPrompt(id,user,sessionId);
+    const record = await this.get(id, user);
     if (
       record.state !== "ready" ||
       record.sessionId !== sessionId ||
@@ -196,11 +202,11 @@ export class ApplicationCreations {
     )
       throw new DevelopmentError("创建会话已继续或尚未确认", 409);
     record.continued = true;
-    this.save(record, user);
+    this.save(record);
     return prompt;
   }
-  continuationPrompt(id:string,user:string,sessionId:string){
-    const record=this.get(id,user);
+  async continuationPrompt(id:string,user:string,sessionId:string){
+    const record=await this.get(id,user);
     if(record.state!=="ready"||record.sessionId!==sessionId)throw new DevelopmentError("创建会话尚未确认或不匹配",409);
     return `用户已确认创建应用 ${record.proposal!.name}，起始页面已就绪。继续同一会话，开始实现刚刚讨论的需求：${record.proposal!.description}。遵循 AGENTS.md 和 shadcn/ui，完成可验证的改动后说明结果。`;
   }

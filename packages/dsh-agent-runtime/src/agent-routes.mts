@@ -15,6 +15,8 @@ import fs from "node:fs";
 import { createHash } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
+type AgentApplication = { id: string; capabilities: typeof AGENT_CAPABILITIES[number][] };
+
 export interface AgentRoutesHost {
   dataDir: string;
   publicUrl?: string;
@@ -23,8 +25,8 @@ export interface AgentRoutesHost {
   documents?(): DocumentTools | undefined;
   runtimes: RuntimeRegistry;
   userId(request: FastifyRequest): string;
-  isAuthenticated(request: FastifyRequest, userId: string): boolean;
-  resolveApp(userId: string, appId?: string): { id: string; capabilities: typeof AGENT_CAPABILITIES[number][] };
+  isAuthenticated(request: FastifyRequest, userId: string): boolean | Promise<boolean>;
+  resolveApp(userId: string, appId?: string): AgentApplication | Promise<AgentApplication>;
   environment(): ReturnType<SystemEnvironment["check"]>;
   clientAssets(): Promise<NativeClientAssets>;
   createHarness(config: ConstructorParameters<typeof DeepSeekHarness>[0]): DeepSeekHarness;
@@ -42,8 +44,8 @@ export async function registerAgentRoutes(app: FastifyInstance, host: AgentRoute
   const checkApplicationAccess = async () => {
     for (const [scope, entry] of [...active]) {
       try {
-        const application = resolveAgentApp(entry.userId, entry.appId);
-        const saved = settings.read(entry.userId);
+        const application = await resolveAgentApp(entry.userId, entry.appId);
+        const saved = await settings.readAsync(entry.userId);
         const capabilities = application.capabilities.filter(capability => saved.grants[application.id]?.includes(capability));
         if (JSON.stringify([...capabilities].sort()) !== JSON.stringify([...entry.capabilities].sort())) throw new Error("Application Agent capabilities changed");
         if (JSON.stringify(readPythonEnvironment(host.dataDir) ?? null) !== entry.pythonConfiguration) throw new Error("Agent Python environment changed");
@@ -83,8 +85,8 @@ export async function registerAgentRoutes(app: FastifyInstance, host: AgentRoute
     return PUBLIC_AGENT_SKILLS.map(skill => ({ ...skill, available: false, unavailableReason: "公共文档扩展尚未启用。" }));
   };
   const openRuntime = async (userId: string, appId?: string, providerId?: string) => {
-    const application = resolveAgentApp(userId, appId);
-    const saved = settings.read(userId);
+    const application = await resolveAgentApp(userId, appId);
+    const saved = await settings.readAsync(userId);
     const provider = saved.providers.find((p) => p.id === (providerId || saved.defaultProviderId));
     if (!provider) throw new Error("请先在模型与 Agent 设置中配置供应商和默认模型");
     const configuration = settingsFingerprint(saved, application.id, provider.id);
@@ -113,8 +115,8 @@ export async function registerAgentRoutes(app: FastifyInstance, host: AgentRoute
       return harness;
     });
     try {
-      const current = resolveAgentApp(userId, application.id);
-      const currentSettings = settings.read(userId);
+      const current = await resolveAgentApp(userId, application.id);
+      const currentSettings = await settings.readAsync(userId);
       const currentCapabilities = current.capabilities.filter(capability => currentSettings.grants[current.id]?.includes(capability));
       if (current.id !== application.id || JSON.stringify([...currentCapabilities].sort()) !== JSON.stringify([...capabilities].sort())) throw new Error("Application Agent capabilities changed during initialization");
       if (JSON.stringify(readPythonEnvironment(host.dataDir) ?? null) !== pythonConfiguration) throw new Error("Agent Python environment changed during initialization");
@@ -131,7 +133,7 @@ export async function registerAgentRoutes(app: FastifyInstance, host: AgentRoute
     return value;
   };
   const runtime = async (userId: string, appId?: string, providerId?: string, reserve?: () => void) => {
-    const scope = JSON.stringify([userId, resolveAgentApp(userId, appId).id]);
+    const scope = JSON.stringify([userId, (await resolveAgentApp(userId, appId)).id]);
     const previous = opening.get(scope) ?? Promise.resolve();
     let release!: () => void;
     const pending = new Promise<void>(resolve => { release = resolve; });
@@ -142,8 +144,9 @@ export async function registerAgentRoutes(app: FastifyInstance, host: AgentRoute
     finally { release(); if (opening.get(scope) === tail) opening.delete(scope); }
   };
   const leaseRuntime = async (userId: string, appId?: string, providerId?: string, request?: FastifyRequest) => {
-    if (request && !host.isAuthenticated(request, userId)) throw new Error("Agent authentication is no longer valid");
-    const scope = JSON.stringify([userId, resolveAgentApp(userId, appId).id]);
+    if (request && !await host.isAuthenticated(request, userId)) throw new Error("Agent authentication is no longer valid");
+    const admittedApp = (await resolveAgentApp(userId, appId)).id;
+    const scope = JSON.stringify([userId, admittedApp]);
     const harness = await runtime(userId, appId, providerId, () => requests.set(scope, (requests.get(scope) ?? 0) + 1));
     let released = false;
     const leased = { harness, release: () => {
@@ -152,10 +155,14 @@ export async function registerAgentRoutes(app: FastifyInstance, host: AgentRoute
       const count = (requests.get(scope) ?? 1) - 1;
       if (count) requests.set(scope, count); else requests.delete(scope);
     } };
-    if (request && !host.isAuthenticated(request, userId)) {
+    try {
+      if (request && !await host.isAuthenticated(request, userId)) {
+        throw new Error("Agent authentication changed during initialization");
+      }
+    } catch (error) {
       leased.release();
-      await runtimes.invalidate(userId, resolveAgentApp(userId, appId).id);
-      throw new Error("Agent authentication changed during initialization");
+      await runtimes.invalidate(userId, admittedApp);
+      throw error;
     }
     return leased;
   };
@@ -237,15 +244,21 @@ export async function registerAgentRoutes(app: FastifyInstance, host: AgentRoute
         if (upgrade) {
           const userId = host.userId(req);
           const scope = encoded === undefined ? query : decodeNativeScope(encoded);
-          const admittedApp = resolveAgentApp(userId, scope.appId).id;
-          const authorized = () => {
-            try { return host.isAuthenticated(req, userId) && resolveAgentApp(userId, scope.appId).id === admittedApp; }
+          const admittedApp = (await resolveAgentApp(userId, scope.appId)).id;
+          const authorized = async () => {
+            try { return await host.isAuthenticated(req, userId) && (await resolveAgentApp(userId, scope.appId)).id === admittedApp; }
             catch { return false; }
           };
-          if (!authorized()) { upgrade.socket.destroy(); return; }
+          if (!await authorized()) { upgrade.socket.destroy(); return; }
           // Follow streams outlive their initial HTTP authentication. Recheck
           // the original credentials and application access until the socket closes.
-          const timer = setInterval(() => { if (!authorized()) upgrade.socket.destroy(); }, 1000);
+          let checking = false;
+          const timer = setInterval(() => {
+            if (checking) return;
+            checking = true;
+            void authorized().then(allowed => { if (!allowed) upgrade.socket.destroy(); })
+              .finally(() => { checking = false; });
+          }, 1000);
           timer.unref();
           const close = () => { clearInterval(timer); connectionChecks.delete(close); upgrade.socket.destroy(); };
           connectionChecks.add(close);
@@ -279,8 +292,8 @@ export async function registerAgentRoutes(app: FastifyInstance, host: AgentRoute
     }
   });
   const restoreSchedules = async (onlyUser?: string) => {
-    for (const userId of onlyUser ? [onlyUser] : settings.users()) {
-      const saved = settings.read(userId);
+    for (const userId of onlyUser ? [onlyUser] : await settings.usersAsync()) {
+      const saved = await settings.readAsync(userId);
       for (const [appId, grants] of Object.entries(saved.grants)) {
         if (!grants.includes("schedule")) continue;
         const provider = saved.providers.find(value => value.id === saved.defaultProviderId);
@@ -335,8 +348,8 @@ export async function registerAgentRoutes(app: FastifyInstance, host: AgentRoute
     try {
       leased = await leaseRuntime(host.userId(req), input.appId, input.providerId, req);
       const harness = leased.harness;
-      const application = resolveAgentApp(host.userId(req), input.appId);
-      const disabled = settings.read(host.userId(req)).applications[application.id]?.disabledTools ?? [];
+      const application = await resolveAgentApp(host.userId(req), input.appId);
+      const disabled = (await settings.readAsync(host.userId(req))).applications[application.id]?.disabledTools ?? [];
       await harness.bindNativeApplication(host.userId(req), { ...input, prompt: "", tools: input.tools.filter(tool => !disabled.includes(tool.name)) });
       return { success: true };
     } catch (error) { return reply.code(400).send({ success: false, error: (error as Error).message }); }
@@ -351,10 +364,10 @@ export async function registerAgentRoutes(app: FastifyInstance, host: AgentRoute
     const harness = leased.harness;
     try {
       if (input.appId && input.appId !== "platform") {
-        const application = resolveAgentApp(host.userId(req), input.appId);
-        const saved = settings.read(host.userId(req));
+        const application = await resolveAgentApp(host.userId(req), input.appId);
+        const saved = await settings.readAsync(host.userId(req));
         const preferences = saved.applications[application.id] ?? { skills: [], disabledTools: [], tools: [] };
-        settings.write(host.userId(req), { ...saved, applications: { ...saved.applications, [application.id]: { ...preferences, tools: input.tools.map(({ name, description }) => ({ name, description })) } } });
+        await settings.writeAsync(host.userId(req), { ...saved, applications: { ...saved.applications, [application.id]: { ...preferences, tools: input.tools.map(({ name, description }) => ({ name, description })) } } });
         input.tools = input.tools.filter((tool) => !preferences.disabledTools.includes(tool.name));
       }
       const controller = new AbortController();

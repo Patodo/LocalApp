@@ -12,8 +12,8 @@ export type ApplicationNotificationRecord = Omit<NotifyPayload, "to"> & {
 export interface ApplicationNotificationHost {
   dataDir(request: FastifyRequest): string;
   visitorId(request: FastifyRequest): string | null | undefined;
-  resolveRecipients(owner: string, name: string, to: NotifyPayload["to"]): string[];
-  persistNotifications(records: ApplicationNotificationRecord[]): Array<{ id: string }>;
+  resolveRecipients(owner: string, name: string, to: NotifyPayload["to"]): string[] | Promise<string[]>;
+  persistNotifications(records: ApplicationNotificationRecord[]): Array<{ id: string }> | Promise<Array<{ id: string }>>;
 }
 
 export async function handleApplicationNotification(
@@ -48,7 +48,7 @@ export async function handleApplicationNotification(
             return reply.status(400).send({ success: false, error: payloadResult.error });
           }
           const payload = payloadResult.payload;
-          const recipients = host.resolveRecipients(userId, pageName, payload.to);
+          const recipients = await host.resolveRecipients(userId, pageName, payload.to);
           const records = recipients.map((uid) => ({
             id: "",
             userId: uid,
@@ -60,7 +60,7 @@ export async function handleApplicationNotification(
             priority: payload.priority,
             data: payload.data,
           }));
-          const persisted = host.persistNotifications(records);
+          const persisted = await host.persistNotifications(records);
           return {
             success: true,
             delivered: persisted.length,

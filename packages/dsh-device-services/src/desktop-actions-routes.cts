@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import type { createDeviceActionStore } from "@localapp/dsh-device-services/desktop-actions-db";
+import type { AsyncDeviceActionStore } from "@localapp/dsh-device-services/desktop-actions-db";
 import { DESKTOP_ACTION_CLEANUP_INTERVAL_MS, DESKTOP_ACTION_ERROR_MAX_BYTES, DESKTOP_ACTION_RESULT_MAX_BYTES, DESKTOP_ACTION_TERMINAL_RETENTION_MS, type DesktopActionSnapshot, type DesktopActionStatus } from "@localapp/dsh-device-services/desktop-actions-db";
 import { validateReferer } from "@localapp/dsh-device-services/notify-referer";
 import { resolveVersionPublisher, type PageMeta } from "@localapp/app-foundation/page-storage";
@@ -7,11 +7,11 @@ export interface DesktopActionsHost {
   isActive?(): boolean;
   onStop?(cleanup: () => void): void;
   protocolVersion: number;
-  store: ReturnType<typeof createDeviceActionStore>;
+  store: AsyncDeviceActionStore;
   visitor(request: FastifyRequest): string | null | undefined;
   requireUser(request: FastifyRequest, reply: FastifyReply): string | null;
-  keyOwner(key: string): string | null;
-  user(userId: string): { displayName: string | null } | null;
+  keyOwner(key: string): string | null | Promise<string | null>;
+  user(userId: string): { displayName: string | null } | null | Promise<{ displayName: string | null } | null>;
   guardTimer(label: string, callback: () => unknown): () => void;
   connection: {
     sendToDesktopUser(userId: string, data: unknown, minimumProtocolVersion: number): number;
@@ -61,13 +61,13 @@ function error(reply: FastifyReply, status: number, code: string, message: strin
   return reply.status(status).send({ success: false, code, error: message });
 }
 
-function requireApiKeyUser(req: FastifyRequest, reply: FastifyReply): string | null {
+async function requireApiKeyUser(req: FastifyRequest, reply: FastifyReply): Promise<string | null> {
   const apiKey = req.headers["x-api-key"];
   if (typeof apiKey !== "string") {
     error(reply, 401, "DESKTOP_ACTION_API_KEY_REQUIRED", "API key required");
     return null;
   }
-  const userId = validateApiKey(apiKey);
+  const userId = await validateApiKey(apiKey);
   if (!userId) {
     error(reply, 401, "DESKTOP_ACTION_INVALID_API_KEY", "Invalid API key");
     return null;
@@ -110,7 +110,7 @@ async function handleDesktopActionCreation(
   const isDevelopmentCreation = typeof apiKey === "string";
   let userId: string;
   if (isDevelopmentCreation) {
-    const apiKeyUserId = validateApiKey(apiKey);
+    const apiKeyUserId = await validateApiKey(apiKey);
     if (!apiKeyUserId) {
       return error(reply, 401, "DESKTOP_ACTION_INVALID_API_KEY", "Invalid API key");
     }
@@ -149,9 +149,9 @@ async function handleDesktopActionCreation(
   const publisher = isDevelopmentCreation
     ? { userId: appOwner }
     : resolveVersionPublisher(meta, meta.currentVersion);
-  const publisherDisplayName = publisher.displayName ?? findUserById(publisher.userId)?.displayName ?? null;
+  const publisherDisplayName = publisher.displayName ?? (await findUserById(publisher.userId))?.displayName ?? null;
   try {
-    const action = createDesktopAction({
+    const action = await createDesktopAction({
       userId,
       serverOrigin: new URL(req.headers.referer!).origin,
       appOwner,
@@ -188,7 +188,7 @@ async function register(app: FastifyInstance) {
   const cleanup = () => cleanupDesktopActions(
     new Date(Date.now() - DESKTOP_ACTION_TERMINAL_RETENTION_MS),
   );
-  cleanup();
+  await cleanup();
   const cleanupTimer = setInterval(guardTimerCallback("desktop action cleanup", cleanup), DESKTOP_ACTION_CLEANUP_INTERVAL_MS);
   cleanupTimer.unref();
   host.onStop?.(() => clearInterval(cleanupTimer));
@@ -210,17 +210,17 @@ async function register(app: FastifyInstance) {
   });
 
   app.get("/api/desktop-actions/pending", async (req, reply) => {
-    const userId = requireApiKeyUser(req, reply);
+    const userId = await requireApiKeyUser(req, reply);
     if (!userId) return;
     reply.header("Cache-Control", "no-store");
-    return { success: true, data: listPendingDesktopActions(userId) };
+    return { success: true, data: await listPendingDesktopActions(userId) };
   });
 
   app.get<{ Querystring: { installationId?: string } }>(
     "/api/desktop-actions/recover",
     async (req, reply) => {
       reply.header("Cache-Control", "no-store");
-      const userId = requireApiKeyUser(req, reply);
+      const userId = await requireApiKeyUser(req, reply);
       if (!userId) return;
       const { installationId } = req.query;
       if (typeof installationId !== "string" || !CANONICAL_INSTALLATION_ID_PATTERN.test(installationId)) {
@@ -233,7 +233,7 @@ async function register(app: FastifyInstance) {
       }
       return {
         success: true,
-        data: listRecoverableDesktopActions(userId, installationId),
+        data: await listRecoverableDesktopActions(userId, installationId),
       };
     },
   );
@@ -242,7 +242,7 @@ async function register(app: FastifyInstance) {
     "/api/desktop-actions/:id/claim",
     async (req, reply) => {
       reply.header("Cache-Control", "no-store");
-      const userId = requireApiKeyUser(req, reply);
+      const userId = await requireApiKeyUser(req, reply);
       if (!userId) return;
       const { id } = req.params;
       const { nonce, installationId, protocolVersion } = req.query;
@@ -259,7 +259,7 @@ async function register(app: FastifyInstance) {
         return error(reply, 400, "DESKTOP_ACTION_INVALID_INSTALLATION_ID", "Invalid desktop installation ID");
       }
 
-      const result = claimDesktopAction(userId, id, nonce, installationId);
+      const result = await claimDesktopAction(userId, id, nonce, installationId);
       switch (result.outcome) {
         case "not_found":
         case "invalid_nonce":
@@ -272,7 +272,7 @@ async function register(app: FastifyInstance) {
           break;
       }
       if (!result.idempotent) {
-        const snapshot = getDesktopActionSnapshot(userId, id);
+        const snapshot = await getDesktopActionSnapshot(userId, id);
         if (snapshot) publishSnapshot(userId, snapshot);
       }
       return { success: true, data: result.action };
@@ -284,7 +284,7 @@ async function register(app: FastifyInstance) {
     { bodyLimit: DESKTOP_ACTION_STATUS_BODY_LIMIT },
     async (req, reply) => {
       reply.header("Cache-Control", "no-store");
-      const userId = requireApiKeyUser(req, reply);
+      const userId = await requireApiKeyUser(req, reply);
       if (!userId) return;
       if (!validRequestId(req.params.id)) {
         return error(reply, 400, "DESKTOP_ACTION_INVALID_REQUEST_ID", "Invalid desktop action request ID");
@@ -310,7 +310,7 @@ async function register(app: FastifyInstance) {
       }
 
       try {
-        const transition = transitionDesktopAction({
+        const transition = await transitionDesktopAction({
           userId,
           id: req.params.id,
           installationId,
@@ -342,7 +342,7 @@ async function register(app: FastifyInstance) {
     if (!validRequestId(req.params.id)) {
       return error(reply, 400, "DESKTOP_ACTION_INVALID_REQUEST_ID", "Invalid desktop action request ID");
     }
-    const initial = getDesktopActionSnapshot(userId, req.params.id);
+    const initial = await getDesktopActionSnapshot(userId, req.params.id);
     if (!initial) return error(reply, 404, "DESKTOP_ACTION_NOT_FOUND", "Desktop action not found");
 
     let lastEventKey = "";
@@ -367,8 +367,8 @@ async function register(app: FastifyInstance) {
     });
     sseClients.add(client);
     client.write(initial);
-    const heartbeat = setInterval(guardTimerCallback("desktop action heartbeat", () => {
-      const snapshot = getDesktopActionSnapshot(userId, req.params.id);
+    const heartbeat = setInterval(guardTimerCallback("desktop action heartbeat", async () => {
+      const snapshot = await getDesktopActionSnapshot(userId, req.params.id);
       if (snapshot) client.write(snapshot);
       reply.raw.write(": heartbeat\n\n");
     }), 15_000);
@@ -395,7 +395,7 @@ async function register(app: FastifyInstance) {
       return error(reply, 400, "DESKTOP_ACTION_INVALID_REQUEST_ID", "Invalid desktop action request ID");
     }
     reply.header("Cache-Control", "no-store");
-    const snapshot = getDesktopActionSnapshot(userId, req.params.id);
+    const snapshot = await getDesktopActionSnapshot(userId, req.params.id);
     if (!snapshot) return error(reply, 404, "DESKTOP_ACTION_NOT_FOUND", "Desktop action not found");
     return { success: true, data: snapshot };
   });

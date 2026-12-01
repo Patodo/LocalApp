@@ -5,16 +5,17 @@ import {pathToFileURL} from 'node:url';
 import {Context} from '@deepseek-ai/cordis';
 import {resolveDeepSeekPlugin} from './deepseek-plugin.mjs';
 import Models from '@localapp/dsh-model-settings';
-import {AgentSettingsStore} from './agent-settings.js';
+import {AgentSettingsStore,type AsyncSettingsPersistence} from './agent-settings.js';
 
 import type {} from '@localapp/dsh-multiuser/native-client-assets';
 
 import {developmentClientResources} from './native-client-resources.js';
-import {isRequestUserAuthenticated} from '../plugins/auth.js';
+import {createRequestAuthenticationCheck} from '../plugins/auth.js';
 import type {FastifyInstance} from 'fastify';
-export async function registerModelSettings(app:FastifyInstance,ctx:Context,authenticate:(scope:FastifyInstance)=>Promise<void>,root?:string){
+import type {PostgresAuthStore} from "./postgres-auth.js";
+export async function registerModelSettings(app:FastifyInstance,ctx:Context,authenticate:(scope:FastifyInstance)=>Promise<void>,root?:string,persistence?:AsyncSettingsPersistence,postgres?:PostgresAuthStore){
  if(!ctx.get('localappModelSettings')) await ctx.plugin(resolveDeepSeekPlugin(Models));
- const settings=new AgentSettingsStore(app.config.dataDir);
+ const settings=new AgentSettingsStore(app.config.dataDir,persistence);
  const assetsContext=new Context();ctx.effect(()=>()=>assetsContext.fiber.dispose());
  const packages=[
  '@deepseek-ai/dsh-api-gateway','@deepseek-ai/dsh-api-remotes',
@@ -32,8 +33,9 @@ export async function registerModelSettings(app:FastifyInstance,ctx:Context,auth
  const files=developmentClientResources(ctx,root);
  await ctx.localappModelSettings.registerHttp(app,{
  store:settings.models,publicUrl:app.config.publicUrl,userId:req=>req.userId!,authenticate,
- isAuthenticated:isRequestUserAuthenticated,
+ isAuthenticated:createRequestAuthenticationCheck(postgres),
  create:async user=>{
+  await settings.readAsync(user);
   const userContext=new Context();
   try {
    await userContext.plugin(resolveDeepSeekPlugin(EmbeddedWebServer),{host:'127.0.0.1',port:0});

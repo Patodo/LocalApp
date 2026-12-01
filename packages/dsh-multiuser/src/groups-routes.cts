@@ -1,16 +1,18 @@
 import type { FastifyInstance } from "fastify";
 import type { GroupRecord, GroupWithMeta } from "./groups.cjs";
+type MaybePromise<T> = T | Promise<T>;
+
 export interface GroupRoutesHost {
-  createGroup(name: string, description: string | undefined, creatorId: string): GroupRecord;
-  findGroupById(id: string): GroupRecord | null;
-  listGroupsByUser(userId: string): GroupWithMeta[];
-  updateGroup(id: string, name?: string, description?: string): void;
-  deleteGroup(id: string): void;
-  addGroupMembers(id: string, userIds: string[]): void;
-  removeGroupMembers(id: string, userIds: string[]): void;
-  getGroupMembers(id: string): Array<{ id: string; name: string; displayName: string | null }>;
-  resolveUserId(request: unknown): string | null;
-  getUserRole(userId: string): string | null;
+  createGroup(name: string, description: string | undefined, creatorId: string): MaybePromise<GroupRecord>;
+  findGroupById(id: string): MaybePromise<GroupRecord | null>;
+  listGroupsByUser(userId: string): MaybePromise<GroupWithMeta[]>;
+  updateGroup(id: string, name?: string, description?: string): MaybePromise<void>;
+  deleteGroup(id: string): MaybePromise<void>;
+  addGroupMembers(id: string, userIds: string[]): MaybePromise<void>;
+  removeGroupMembers(id: string, userIds: string[]): MaybePromise<void>;
+  getGroupMembers(id: string): MaybePromise<Array<{ id: string; name: string; displayName: string | null }>>;
+  resolveUserId(request: unknown): MaybePromise<string | null>;
+  getUserRole(userId: string): MaybePromise<string | null>;
 }
 
 export async function registerGroupRoutes(app: FastifyInstance, host: GroupRoutesHost) {
@@ -19,7 +21,7 @@ export async function registerGroupRoutes(app: FastifyInstance, host: GroupRoute
 
   // POST /api/groups — create private group
   app.post("/api/groups", async (req, reply) => {
-    const userId = resolveUserId(req);
+    const userId = await resolveUserId(req);
     if (!userId) return reply.status(401).send({ success: false, error: "Authentication required" });
 
     const { name, description } = req.body as { name?: string; description?: string };
@@ -28,7 +30,7 @@ export async function registerGroupRoutes(app: FastifyInstance, host: GroupRoute
     }
 
     try {
-      const group = createGroup(name.trim(), description, userId);
+      const group = await createGroup(name.trim(), description, userId);
       return reply.status(201).send({ success: true, data: group });
     } catch (e: any) {
       if (e.message === "GROUP_NAME_EXISTS") {
@@ -40,30 +42,30 @@ export async function registerGroupRoutes(app: FastifyInstance, host: GroupRoute
 
   // GET /api/groups — list my groups
   app.get("/api/groups", async (req, reply) => {
-    const userId = resolveUserId(req);
+    const userId = await resolveUserId(req);
     if (!userId) return reply.status(401).send({ success: false, error: "Authentication required" });
 
-    const groups = listGroupsByUser(userId);
+    const groups = await listGroupsByUser(userId);
     return { success: true, data: groups };
   });
 
   // GET /api/groups/:id — group detail with members
   app.get<{ Params: { id: string } }>("/api/groups/:id", async (req, reply) => {
-    const userId = resolveUserId(req);
+    const userId = await resolveUserId(req);
     if (!userId) return reply.status(401).send({ success: false, error: "Authentication required" });
 
-    const group = findGroupById(req.params.id);
+    const group = await findGroupById(req.params.id);
     if (!group) return reply.status(404).send({ success: false, error: "Group not found" });
 
     // Only creator or members can view
-    const groups = listGroupsByUser(userId);
+    const groups = await listGroupsByUser(userId);
     const isMember = groups.some((g) => g.id === group.id);
-    const isAdmin = getUserRole(userId) === "admin" && group.system;
+    const isAdmin = (await getUserRole(userId)) === "admin" && group.system;
     if (!isMember && !isAdmin) {
       return reply.status(403).send({ success: false, error: "Access denied" });
     }
 
-    const members = getGroupMembers(group.id);
+    const members = await getGroupMembers(group.id);
     return {
       success: true,
       data: {
@@ -77,15 +79,15 @@ export async function registerGroupRoutes(app: FastifyInstance, host: GroupRoute
 
   // PUT /api/groups/:id — update group
   app.put<{ Params: { id: string } }>("/api/groups/:id", async (req, reply) => {
-    const userId = resolveUserId(req);
+    const userId = await resolveUserId(req);
     if (!userId) return reply.status(401).send({ success: false, error: "Authentication required" });
 
-    const group = findGroupById(req.params.id);
+    const group = await findGroupById(req.params.id);
     if (!group) return reply.status(404).send({ success: false, error: "Group not found" });
 
     // System groups: only admin
     if (group.system) {
-      if (getUserRole(userId) !== "admin") {
+      if ((await getUserRole(userId)) !== "admin") {
         return reply.status(403).send({ success: false, error: "Only admin can modify system groups" });
       }
     } else {
@@ -97,7 +99,7 @@ export async function registerGroupRoutes(app: FastifyInstance, host: GroupRoute
 
     const { name, description } = req.body as { name?: string; description?: string };
     try {
-      updateGroup(group.id, name, description);
+      await updateGroup(group.id, name, description);
     } catch (e: any) {
       if (e.message === "GROUP_NAME_EXISTS") {
         return reply.status(409).send({ success: false, error: "Group name already exists" });
@@ -105,16 +107,16 @@ export async function registerGroupRoutes(app: FastifyInstance, host: GroupRoute
       throw e;
     }
 
-    const updated = findGroupById(group.id);
+    const updated = await findGroupById(group.id);
     return { success: true, data: updated };
   });
 
   // DELETE /api/groups/:id — delete group
   app.delete<{ Params: { id: string } }>("/api/groups/:id", async (req, reply) => {
-    const userId = resolveUserId(req);
+    const userId = await resolveUserId(req);
     if (!userId) return reply.status(401).send({ success: false, error: "Authentication required" });
 
-    const group = findGroupById(req.params.id);
+    const group = await findGroupById(req.params.id);
     if (!group) return reply.status(404).send({ success: false, error: "Group not found" });
 
     if (group.system) {
@@ -125,20 +127,20 @@ export async function registerGroupRoutes(app: FastifyInstance, host: GroupRoute
       return reply.status(403).send({ success: false, error: "Only group creator can delete" });
     }
 
-    deleteGroup(group.id);
+    await deleteGroup(group.id);
     return { success: true };
   });
 
   // POST /api/groups/:id/members — add members
   app.post<{ Params: { id: string } }>("/api/groups/:id/members", async (req, reply) => {
-    const userId = resolveUserId(req);
+    const userId = await resolveUserId(req);
     if (!userId) return reply.status(401).send({ success: false, error: "Authentication required" });
 
-    const group = findGroupById(req.params.id);
+    const group = await findGroupById(req.params.id);
     if (!group) return reply.status(404).send({ success: false, error: "Group not found" });
 
     if (group.system) {
-      if (getUserRole(userId) !== "admin") {
+      if ((await getUserRole(userId)) !== "admin") {
         return reply.status(403).send({ success: false, error: "Only admin can manage system group members" });
       }
     } else {
@@ -152,21 +154,21 @@ export async function registerGroupRoutes(app: FastifyInstance, host: GroupRoute
       return reply.status(400).send({ success: false, error: "userIds array is required" });
     }
 
-    addGroupMembers(group.id, userIds);
-    const members = getGroupMembers(group.id);
+    await addGroupMembers(group.id, userIds);
+    const members = await getGroupMembers(group.id);
     return { success: true, data: members };
   });
 
   // POST /api/groups/:id/members/remove — remove members
   app.post<{ Params: { id: string } }>("/api/groups/:id/members/remove", async (req, reply) => {
-    const userId = resolveUserId(req);
+    const userId = await resolveUserId(req);
     if (!userId) return reply.status(401).send({ success: false, error: "Authentication required" });
 
-    const group = findGroupById(req.params.id);
+    const group = await findGroupById(req.params.id);
     if (!group) return reply.status(404).send({ success: false, error: "Group not found" });
 
     if (group.system) {
-      if (getUserRole(userId) !== "admin") {
+      if ((await getUserRole(userId)) !== "admin") {
         return reply.status(403).send({ success: false, error: "Only admin can manage system group members" });
       }
     } else {
@@ -185,8 +187,8 @@ export async function registerGroupRoutes(app: FastifyInstance, host: GroupRoute
       return reply.status(400).send({ success: false, error: "Creator cannot be removed from the group" });
     }
 
-    removeGroupMembers(group.id, userIds);
-    const members = getGroupMembers(group.id);
+    await removeGroupMembers(group.id, userIds);
+    const members = await getGroupMembers(group.id);
     return { success: true, data: members };
   });
 }

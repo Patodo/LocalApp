@@ -152,11 +152,6 @@ export type TransitionDesktopActionResult =
   | { outcome: "invalid_transition" | "terminal_conflict" | "not_found" };
 
 export interface DeviceActionPersistence { database(): Database; flush(): void; }
-export function createDeviceActionStore(host: DeviceActionPersistence) {
-  const getDb = host.database;
-  const flushMetaDb = host.flush;
-
-
 const TERMINAL_STATUSES = new Set<DesktopActionStatus>([
   "succeeded",
   "failed",
@@ -310,24 +305,6 @@ function actionFromRow(row: DesktopActionRow): DesktopActionRecord {
 }
 
 
-function selectAction(userId: string, id: string): DesktopActionRecord | null {
-  const stmt = getDb().prepare("SELECT * FROM desktop_actions WHERE id = ? AND user_id = ?");
-  stmt.bind([id, userId]);
-  const action = stmt.step() ? actionFromRow(stmt.getAsObject()) : null;
-  stmt.free();
-  return action;
-}
-
-
-function selectActionById(id: string): DesktopActionRecord | null {
-  const stmt = getDb().prepare("SELECT * FROM desktop_actions WHERE id = ?");
-  stmt.bind([id]);
-  const action = stmt.step() ? actionFromRow(stmt.getAsObject()) : null;
-  stmt.free();
-  return action;
-}
-
-
 function toSnapshot(action: DesktopActionRecord): DesktopActionSnapshot {
   const { script: _script, dependencies: _dependencies, input: _input, nonce: _nonce, installationId: _installationId, ...snapshot } = action;
   return snapshot;
@@ -340,7 +317,26 @@ function toRecoverableAction(action: DesktopActionRecord): RecoverableDesktopAct
 }
 
 
-function createDesktopAction(input: CreateDesktopActionInput, now = new Date()): DesktopActionRecord {
+function toPendingAction(action: DesktopActionRecord): PendingDesktopAction {
+  return {
+      id: action.id,
+      nonce: action.nonce,
+      serverOrigin: action.serverOrigin,
+      appOwner: action.appOwner,
+      appName: action.appName,
+      appVersion: action.appVersion,
+      publisherUserId: action.publisherUserId,
+      publisherDisplayName: action.publisherDisplayName,
+      title: action.title,
+      description: action.description,
+      createdAt: action.createdAt,
+      expiresAt: action.expiresAt,
+      permissions: action.permissions,
+      permissionsDigest: action.permissionsDigest,
+  };
+}
+
+function prepareDesktopAction(input: CreateDesktopActionInput, now: Date) {
   if (typeof input.script !== "string") fail("DESKTOP_ACTION_INVALID_SCRIPT");
   if (Buffer.byteLength(input.script, "utf8") > DESKTOP_ACTION_SCRIPT_MAX_BYTES) fail("DESKTOP_ACTION_SCRIPT_TOO_LARGE");
   const dependencies = validateDependencies(input.dependencies);
@@ -364,6 +360,35 @@ function createDesktopAction(input: CreateDesktopActionInput, now = new Date()):
   const nonce = randomBytes(32).toString("base64url");
   const createdAt = now.toISOString();
   const expiresAt = new Date(now.getTime() + DESKTOP_ACTION_PENDING_TTL_MS).toISOString();
+  return { id, nonce, createdAt, expiresAt, dependenciesJson, inputJson, permissionsJson, permissionsDigest, timeoutSeconds };
+}
+
+export function createDeviceActionStore(host: DeviceActionPersistence) {
+  const getDb = host.database;
+  const flushMetaDb = host.flush;
+
+
+function selectAction(userId: string, id: string): DesktopActionRecord | null {
+  const stmt = getDb().prepare("SELECT * FROM desktop_actions WHERE id = ? AND user_id = ?");
+  stmt.bind([id, userId]);
+  const action = stmt.step() ? actionFromRow(stmt.getAsObject()) : null;
+  stmt.free();
+  return action;
+}
+
+
+function selectActionById(id: string): DesktopActionRecord | null {
+  const stmt = getDb().prepare("SELECT * FROM desktop_actions WHERE id = ?");
+  stmt.bind([id]);
+  const action = stmt.step() ? actionFromRow(stmt.getAsObject()) : null;
+  stmt.free();
+  return action;
+}
+
+
+function createDesktopAction(input: CreateDesktopActionInput, now = new Date()): DesktopActionRecord {
+  const { id, nonce, createdAt, expiresAt, dependenciesJson, inputJson, permissionsJson, permissionsDigest, timeoutSeconds } =
+    prepareDesktopAction(input, now);
   getDb().run(`
     INSERT INTO desktop_actions (
       id, user_id, server_origin, app_owner, app_name, app_version,
@@ -413,22 +438,7 @@ function listPendingDesktopActions(userId: string, now = new Date()): PendingDes
   const pending: PendingDesktopAction[] = [];
   while (stmt.step()) {
     const action = actionFromRow(stmt.getAsObject());
-    pending.push({
-      id: action.id,
-      nonce: action.nonce,
-      serverOrigin: action.serverOrigin,
-      appOwner: action.appOwner,
-      appName: action.appName,
-      appVersion: action.appVersion,
-      publisherUserId: action.publisherUserId,
-      publisherDisplayName: action.publisherDisplayName,
-      title: action.title,
-      description: action.description,
-      createdAt: action.createdAt,
-      expiresAt: action.expiresAt,
-      permissions: action.permissions,
-      permissionsDigest: action.permissionsDigest,
-    });
+    pending.push(toPendingAction(action));
   }
   stmt.free();
   return pending;
@@ -606,4 +616,137 @@ function cleanupDesktopActions(completedBefore: Date): number {
 }
 
 return { isExactSemver, createDesktopAction, expirePendingDesktopActions, getDesktopActionSnapshot, listPendingDesktopActions, listRecoverableDesktopActions, claimDesktopAction, claimDeviceAction, transitionDesktopAction, transitionDeviceAction, cleanupDesktopActions };
+}
+
+export type AsyncDeviceActionStore = {
+  [K in keyof ReturnType<typeof createDeviceActionStore>]:
+    (...args: Parameters<ReturnType<typeof createDeviceActionStore>[K]>) =>
+      ReturnType<ReturnType<typeof createDeviceActionStore>[K]> |
+      Promise<ReturnType<ReturnType<typeof createDeviceActionStore>[K]>>;
+};
+
+export interface PostgresDeviceActionPersistence {
+  query(sql: string, values: unknown[]): Promise<{ rows: DesktopActionRow[]; rowCount: number | null }>;
+}
+
+export function createPostgresDeviceActionStore(database: PostgresDeviceActionPersistence): AsyncDeviceActionStore {
+  async function find(id: string, userId?: string) {
+    const result = userId === undefined
+      ? await database.query("SELECT * FROM desktop_actions WHERE id=$1", [id])
+      : await database.query("SELECT * FROM desktop_actions WHERE id=$1 AND user_id=$2", [id,userId]);
+    return result.rows[0] ? actionFromRow(result.rows[0]) : null;
+  }
+
+  async function expirePendingDesktopActions(now = new Date()) {
+    const result = await database.query(
+      "UPDATE desktop_actions SET status='expired', updated_at=$1, completed_at=$1 WHERE status='pending' AND expires_at <= $1",
+      [now.toISOString()],
+    );
+    return result.rowCount ?? 0;
+  }
+
+  async function claim(id: string, nonce: string, installationId: string, now: Date, userId?: string, expectedServerOrigin?: string): Promise<ClaimDesktopActionResult> {
+    await expirePendingDesktopActions(now);
+    const existing = await find(id, userId);
+    if (!existing || (expectedServerOrigin !== undefined && existing.serverOrigin !== expectedServerOrigin))
+      return { outcome: "not_found" };
+    if (existing.nonce !== nonce) return { outcome: "invalid_nonce" };
+    if (existing.status === "expired") return { outcome: "expired" };
+    if (existing.installationId !== null) {
+      return existing.installationId === installationId
+        ? { outcome: "claimed", action: existing, idempotent: true }
+        : { outcome: "conflict" };
+    }
+    if (existing.status !== "pending") return { outcome: "conflict" };
+    const { rows } = await database.query(
+      `UPDATE desktop_actions SET installation_id=$1, status='claimed', claimed_at=$2, updated_at=$2
+       WHERE id=$3 AND user_id=$4 AND nonce=$5 AND status='pending'
+         AND installation_id IS NULL AND expires_at>$2 RETURNING *`,
+      [installationId, now.toISOString(), id, existing.userId, nonce],
+    );
+    if (rows[0]) return { outcome: "claimed", action: actionFromRow(rows[0]), idempotent: false };
+    const winner = await find(id, existing.userId);
+    if (winner?.installationId === installationId) return { outcome: "claimed", action: winner, idempotent: true };
+    return { outcome: winner?.status === "expired" ? "expired" : "conflict" };
+  }
+
+  async function transitionDesktopAction(input: TransitionDesktopActionInput, now = new Date()): Promise<TransitionDesktopActionResult> {
+    await expirePendingDesktopActions(now);
+    const existing = await find(input.id,input.userId);
+    if (!existing || existing.installationId === null || existing.installationId !== input.installationId)
+      return { outcome: "not_found" };
+    if (existing.status === input.status) return { outcome: "updated", action: toSnapshot(existing), changed: false };
+    if (TERMINAL_STATUSES.has(existing.status)) return { outcome: "terminal_conflict" };
+    if (!ALLOWED_TRANSITIONS[existing.status].has(input.status)) return { outcome: "invalid_transition" };
+
+    const result = input.result === undefined ? null : boundedJson(input.result, DESKTOP_ACTION_RESULT_MAX_BYTES,
+      "DESKTOP_ACTION_RESULT_TOO_LARGE", "DESKTOP_ACTION_INVALID_RESULT");
+    const error = input.error ? boundDesktopActionError(input.error) : null;
+    const timestamp = now.toISOString();
+    const completedAt = TERMINAL_STATUSES.has(input.status) ? timestamp : null;
+    const { rows } = await database.query(
+      `UPDATE desktop_actions SET status=$1, result_json=$2, error_message=$3, error_code=$4, updated_at=$5, completed_at=$6
+       WHERE id=$7 AND user_id=$8 AND installation_id=$9 AND status=$10 RETURNING *`,
+      [input.status,result,error?.message ?? null,error?.code ?? null,timestamp,completedAt,input.id,input.userId,input.installationId,existing.status],
+    );
+    if (rows[0]) return { outcome: "updated", action: toSnapshot(actionFromRow(rows[0])), changed: true };
+    const current = await find(input.id,input.userId);
+    if (current?.installationId === input.installationId && current.status === input.status)
+      return { outcome: "updated", action: toSnapshot(current), changed: false };
+    return { outcome: current && TERMINAL_STATUSES.has(current.status) ? "terminal_conflict" : "invalid_transition" };
+  }
+
+  return {
+    isExactSemver,
+    async createDesktopAction(input, now = new Date()) {
+      const a = prepareDesktopAction(input, now);
+      const { rows: [row] } = await database.query(
+        `INSERT INTO desktop_actions (
+           id, user_id, server_origin, app_owner, app_name, app_version,
+           publisher_user_id, publisher_display_name, title, description, script,
+           dependencies_json, input_json, timeout_seconds, nonce, status,
+           created_at, updated_at, expires_at, permissions_json, permissions_digest
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,'pending',$16,$16,$17,$18,$19) RETURNING *`,
+        [a.id,input.userId,input.serverOrigin,input.appOwner,input.appName,input.appVersion ?? null,input.publisherUserId,
+          input.publisherDisplayName ?? null,input.title,input.description ?? null,input.script,a.dependenciesJson,a.inputJson,
+          a.timeoutSeconds,a.nonce,a.createdAt,a.expiresAt,a.permissionsJson,a.permissionsDigest],
+      );
+      return actionFromRow(row);
+    },
+    expirePendingDesktopActions,
+    async getDesktopActionSnapshot(userId,id,now = new Date()) {
+      await expirePendingDesktopActions(now);
+      const action = await find(id,userId);
+      return action ? toSnapshot(action) : null;
+    },
+    async listPendingDesktopActions(userId,now = new Date()) {
+      await expirePendingDesktopActions(now);
+      const { rows } = await database.query(
+        "SELECT * FROM desktop_actions WHERE user_id=$1 AND status='pending' ORDER BY created_at ASC,id ASC",
+        [userId],
+      );
+      return rows.map(row => toPendingAction(actionFromRow(row)));
+    },
+    async listRecoverableDesktopActions(userId,installationId) {
+      const { rows } = await database.query(
+        `SELECT * FROM desktop_actions WHERE user_id=$1 AND installation_id=$2
+         AND status IN ('claimed','awaiting_trust','preparing','running') ORDER BY created_at ASC,id ASC`,
+        [userId,installationId],
+      );
+      return rows.map(row => toRecoverableAction(actionFromRow(row)));
+    },
+    claimDesktopAction: (userId,id,nonce,installationId,now = new Date()) => claim(id,nonce,installationId,now,userId),
+    claimDeviceAction: (id,nonce,installationId,origin,now = new Date()) => claim(id,nonce,installationId,now,undefined,origin),
+    transitionDesktopAction,
+    async transitionDeviceAction({ callbackToken, ...input }, now = new Date()) {
+      const action = await find(input.id);
+      if (!action || action.nonce !== callbackToken) return { outcome: "not_found" };
+      return transitionDesktopAction({ ...input, userId: action.userId }, now);
+    },
+    async cleanupDesktopActions(completedBefore) {
+      const result = await database.query("DELETE FROM desktop_actions WHERE completed_at IS NOT NULL AND completed_at<$1",
+        [completedBefore.toISOString()]);
+      return result.rowCount ?? 0;
+    },
+  };
 }

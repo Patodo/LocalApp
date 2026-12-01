@@ -12,9 +12,9 @@ export class UserModelStore {
   const file=path.join(this.directory,'.key');try{fs.writeFileSync(file,randomBytes(32),{flag:'wx',mode:0o600});}catch(e){if((e as NodeJS.ErrnoException).code!=='EEXIST')throw e;}this.key=fs.readFileSync(file);
  }
  private file(user:string){if(!user)throw new Error('Missing authenticated user');return path.join(this.directory,createHash('sha256').update(user).digest('hex')+'.json');}
- read(user:string):ModelDocument{
+ read(user:string,seed?:ReturnType<UserModelStore["seed"]>):ModelDocument{
   const file=this.file(user);if(!fs.existsSync(file)){
-   const legacy=this.seed(user),value:ModelDocument={revision:0,providers:{},credentials:{},defaultProviderId:legacy.defaultProviderId};
+   const legacy=seed??this.seed(user),value:ModelDocument={revision:0,providers:{},credentials:{},defaultProviderId:legacy.defaultProviderId};
    for(const p of legacy.providers){const ref=this.keyRef(p.id);value.providers[p.id]={displayName:p.name,api:p.protocol,baseURL:p.baseUrl,apiKeyEnv:ref,models:[{id:p.model}]};if(p.apiKey)value.credentials[ref]=p.apiKey;}
    this.save(user,value);return value;
   }

@@ -1,3 +1,4 @@
+import { AppDataError } from "@localapp/app-foundation/app-data-errors";
 import type { AppApiRoute } from "./app-api-contract.cjs";
 import {
   executeNamedSql,
@@ -5,6 +6,7 @@ import {
   type BackendContract,
   type NamedSqlExecutionContext,
   type NamedSqlExecutionResult,
+  type NamedSqlPostgresExecutor,
 } from "./backend-contract.cjs";
 import { LocalAppRuntimeError } from "./runtime-errors.cjs";
 
@@ -36,6 +38,7 @@ export function createAppNamedSqlRuntime(options: {
   contract: BackendContract;
   dbPath: string;
   context: () => NamedSqlExecutionContext;
+  postgres?: NamedSqlPostgresExecutor;
 }): AppNamedSqlRuntime {
   return {
     execute(route, body) {
@@ -45,6 +48,7 @@ export function createAppNamedSqlRuntime(options: {
             dbPath: options.dbPath,
             body,
             context,
+            postgres: options.postgres,
           })
         : executeNamedSql(options.contract, {
             kind: route.kind === "named-query" ? "query" : "mutation",
@@ -52,6 +56,7 @@ export function createAppNamedSqlRuntime(options: {
             dbPath: options.dbPath,
             body,
             context,
+            postgres: options.postgres,
           });
     },
     classifyError(error) {
@@ -66,6 +71,9 @@ export function classifyAppRuntimeError(
 ): AppRuntimeErrorResponse {
   const message =
     error instanceof Error ? error.message : "Named SQL execution failed";
+  if (error instanceof AppDataError && error.code === "APP_DATA_MAINTENANCE") {
+    return { status:409,body:{ success:false,error:message,code:error.code } };
+  }
   if (error instanceof LocalAppRuntimeError) {
     return {
       status: error.status,

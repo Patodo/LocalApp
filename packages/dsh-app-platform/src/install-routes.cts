@@ -1,3 +1,5 @@
+import { AppDataError } from "@localapp/app-foundation/app-data-errors";
+import type { VerifyPostgresAppMigrations } from "./app-installer.cjs";
 import type {} from "@fastify/multipart";
 import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
 import crypto from "node:crypto";
@@ -16,9 +18,10 @@ import { withAppDataMaintenance } from "@localapp/app-foundation/app-data-mainte
 import { validateName } from "./validate-name.cjs";
 
 export interface ApplicationInstallHost {
+  verifyPostgresMigrations?: VerifyPostgresAppMigrations;
   dataDir: string;
   userId(request: unknown): string;
-  user(userId: string): { displayName?: string | null } | undefined | null;
+  user(userId: string): { displayName?: string | null } | undefined | null | Promise<{ displayName?: string | null } | undefined | null>;
 }
 
 export async function registerApplicationInstall(app: FastifyInstance, host: ApplicationInstallHost) {
@@ -53,7 +56,7 @@ export async function registerApplicationInstall(app: FastifyInstance, host: App
         }
       }
       if (!received) throw new AppInstallError("APP_PACKAGE_REQUIRED", "Application package file is required", 400);
-      const user = host.user(actor);
+      const user = await host.user(actor);
       const outcome = await installAppPackage({
         dataDir: host.dataDir,
         ownerId: target?.owner ?? actor,
@@ -67,6 +70,7 @@ export async function registerApplicationInstall(app: FastifyInstance, host: App
           },
         } : {}),
         packagePath,
+        verifyPostgresMigrations: host.verifyPostgresMigrations,
         ...(user?.displayName ? { uploaderDisplayName: user.displayName } : {}),
       });
       return reply.status(outcome.idempotent ? 200 : 201).send({ success: true, data: outcome });
@@ -132,7 +136,7 @@ export async function registerApplicationInstall(app: FastifyInstance, host: App
         if (validateName(name) || userId === owner || !userId) {
           return reply.code(400).send({ success: false, error: "请选择其他用户" });
         }
-        if (method === "PUT" && !host.user(userId)) {
+        if (method === "PUT" && !await host.user(userId)) {
           return reply.code(404).send({ success: false, error: "用户不存在" });
         }
         return withAppDataMaintenance(getPageDir(host.dataDir, owner, name), async () => {
@@ -212,6 +216,9 @@ function sendInstallError(
       ...(error.path ? { path: error.path } : {}),
       error: error.message,
     });
+  }
+  if (error instanceof AppDataError && ["APP_DATA_MAINTENANCE","APP_DATA_OPERATION_BUSY"].includes(error.code)) {
+    return reply.status(409).send({success:false,code:error.code,error:error.message});
   }
   const message = error instanceof Error ? error.message : String(error);
   return reply.status(400).send({ success: false, code: "APP_INSTALL_FAILED", error: message });

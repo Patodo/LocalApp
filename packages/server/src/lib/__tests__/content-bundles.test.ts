@@ -4,6 +4,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import yauzl from "yauzl";
 import {
+  BundleError,
   ContentBundles,
   validateBundleFiles,
   recordFileUploader,
@@ -111,7 +112,7 @@ describe("server file bundles", () => {
       totalFiles: 301,
     });
     const zip = await entries(
-      service!.download(job.id, "owner/app", "user", () => true),
+      await service!.download(job.id, "owner/app", "user", async () => {}),
     );
     expect(zip.map((e) => e.name)).toEqual(files.map((f) => f.path));
     expect(zip.every((e) => e.method === 0)).toBe(true);
@@ -170,9 +171,9 @@ describe("server file bundles", () => {
       processedFiles: 0,
       failedFile: file,
     });
-    expect(() =>
-      service!.download(job.id, "owner/app", "user", () => true),
-    ).toThrow("尚未完成");
+    await expect(
+      service!.download(job.id, "owner/app", "user", async () => {}),
+    ).rejects.toThrow("尚未完成");
     expect(fs.existsSync(path.join(dir, job.id + ".part"))).toBe(false);
   });
   it("enforces streamed byte limits", async () => {
@@ -212,9 +213,11 @@ describe("server file bundles", () => {
       service!.create("owner/app", "user", [file], "extra", () => true),
     ).toThrow("过多");
     await wait(job.id);
-    expect(() =>
-      service!.download(job.id, "owner/app", "user", () => false),
-    ).toThrow("权限");
+    await expect(
+      service!.download(job.id, "owner/app", "user", async () => {
+        throw new BundleError(403, "权限已失效");
+      }),
+    ).rejects.toThrow("权限");
     await service!.close();
     service = new ContentBundles(dir, async () => null);
     expect(service.get(job.id, "owner/app", "user").state).toBe("completed");

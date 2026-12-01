@@ -26,7 +26,7 @@ it.each(["application", "capabilities", "python", "provider", "mcp", "tools", "c
     await registerAgentRoutes(app, {
       dataDir: root, settings, runtimes: context.localappMultiuser,
       userId: () => "alice", isAuthenticated: () => authenticated,
-      resolveApp: () => { if (!available) throw new Error("Application unavailable"); return { id: "platform", capabilities: filesAllowed ? ["files"] : [] }; },
+      resolveApp: async () => { if (!available) throw new Error("Application unavailable"); return { id: "platform", capabilities: filesAllowed ? ["files"] : [] }; },
       environment: async () => ({ checks: [] }) as any,
       clientAssets: async () => { throw new Error("Unused"); },
       createHarness: () => ({ initialize: async () => { entered(); await pending; }, close: async () => { closed++; }, isRunning: () => false, listSessions: async () => [], run: async () => { dispatched++; }, bindNativeApplication: async () => { dispatched++; } }) as any,

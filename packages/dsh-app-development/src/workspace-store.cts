@@ -12,6 +12,13 @@ import type { TaskRecord } from "./task-types.cjs";
 export interface WorkspaceTaskRunner {
   start(input: { workspaceId: string; kind: "build"; executable: string; args: string[]; timeoutMs: number; requestedBy: string }): Promise<TaskRecord>;
 }
+export interface WorkspaceMetadata {
+  list(ownerId: string): Promise<WorkspaceRecord[]>;
+  get(id: string): Promise<WorkspaceRecord | null>;
+  insert(record: WorkspaceRecord): Promise<void>;
+  touch(id: string, ownerId: string, updatedAt: string): Promise<void>;
+  remove(id: string, ownerId: string): Promise<boolean>;
+}
 export interface WorkspacePersistence { database(): Database; flush(): void; }
 import { ProcessTreeController } from "./process-tree.cjs";
 
@@ -31,8 +38,9 @@ export interface WorkspaceArchiveLimits {
 
 export interface WorkspaceStoreOptions {
   workspaceDir: string;
+  metadata?: WorkspaceMetadata;
   archiveLimits?: Partial<WorkspaceArchiveLimits>;
-  authorizeExecution?: (userId: string) => boolean;
+  authorizeExecution?: (userId: string) => boolean | Promise<boolean>;
   fileOperations?: Partial<WorkspaceFileOperations>;
   gitExecutable?: string;
   cloneTimeoutMs?: number;
@@ -64,8 +72,10 @@ export class WorkspaceStore {
   private readonly processController: ProcessTreeController;
 
   constructor(private readonly options: WorkspaceStoreOptions, private readonly persistence: WorkspacePersistence) {
-    initializeExecutionSchema(persistence.database());
-    persistence.flush();
+    if (!options.metadata) {
+      initializeExecutionSchema(persistence.database());
+      persistence.flush();
+    }
     const workspaceDir = path.resolve(options.workspaceDir);
     this.archiveLimits = { ...DEFAULT_ARCHIVE_LIMITS, ...options.archiveLimits };
     this.fileOperations = {
@@ -91,7 +101,7 @@ export class WorkspaceStore {
     fs.mkdirSync(temporary, { recursive: true });
     try {
       fs.renameSync(temporary, destination);
-      return this.insert({ id, ownerId: input.ownerId, name });
+      return await this.insert({ id, ownerId: input.ownerId, name });
     } catch (error) {
       fs.rmSync(temporary, { recursive: true, force: true });
       fs.rmSync(destination, { recursive: true, force: true });
@@ -109,7 +119,7 @@ export class WorkspaceStore {
     }
     if (repositoryUrl.startsWith("-")) throw new Error("Repository URL is invalid");
     if (!isRemoteRepositoryUrl(repositoryUrl)) throw new Error("Repository URL must not reference a local path");
-    const authorized = this.options.authorizeExecution?.(input.ownerId) ?? false;
+    const authorized = await this.options.authorizeExecution?.(input.ownerId) ?? false;
     if (!authorized) throw new Error("ADMIN_EXECUTION_REQUIRED");
 
     const id = randomUUID();
@@ -119,7 +129,7 @@ export class WorkspaceStore {
       await this.runGitClone(repositoryUrl, temporary, input.signal, input.timeoutMs);
       this.assertActive();
       fs.renameSync(temporary, destination);
-      return this.insert({ id, ownerId: input.ownerId, name });
+      return await this.insert({ id, ownerId: input.ownerId, name });
     } catch (error) {
       fs.rmSync(temporary, { recursive: true, force: true });
       fs.rmSync(destination, { recursive: true, force: true });
@@ -149,7 +159,7 @@ export class WorkspaceStore {
       await extractArchive(archivePath, temporary, this.archiveLimits);
       this.assertActive();
       fs.renameSync(temporary, destination);
-      return this.insert({ id, ownerId: input.ownerId, name });
+      return await this.insert({ id, ownerId: input.ownerId, name });
     } catch (error) {
       fs.rmSync(temporary, { recursive: true, force: true });
       fs.rmSync(destination, { recursive: true, force: true });
@@ -157,7 +167,18 @@ export class WorkspaceStore {
     }
   }
 
+  listAsync(ownerId: string): Promise<WorkspaceRecord[]> {
+    return this.options.metadata?.list(ownerId) ?? Promise.resolve(this.list(ownerId));
+  }
+
+  async requireOwnedPathAsync(id: string, ownerId: string): Promise<string> {
+    if (!this.options.metadata) return this.requireOwnedPath(id,ownerId);
+    if ((await this.options.metadata.get(id))?.ownerId !== ownerId) throw new Error("WORKSPACE_NOT_FOUND");
+    return this.checkedPath(id);
+  }
+
   list(ownerId: string): WorkspaceRecord[] {
+    if (this.options.metadata) throw new Error("Workspace metadata requires asynchronous access");
     const statement = this.persistence.database().prepare("SELECT * FROM workspaces WHERE owner_id = ? ORDER BY created_at DESC, id DESC");
     statement.bind([ownerId]);
     const records: WorkspaceRecord[] = [];
@@ -167,6 +188,7 @@ export class WorkspaceStore {
   }
 
   get(id: string): WorkspaceRecord | null {
+    if (this.options.metadata) throw new Error("Workspace metadata requires asynchronous access");
     const statement = this.persistence.database().prepare("SELECT * FROM workspaces WHERE id = ?");
     statement.bind([id]);
     const record = statement.step() ? workspaceFromRow(statement.getAsObject()) : null;
@@ -186,6 +208,10 @@ export class WorkspaceStore {
 
   requireOwnedPath(id: string, ownerId: string): string {
     if (!this.getOwned(id, ownerId)) throw new Error("WORKSPACE_NOT_FOUND");
+    return this.checkedPath(id);
+  }
+
+  private checkedPath(id: string): string {
     const workspacePath = this.pathFor(id);
     const workspaceStat = fs.lstatSync(workspacePath, { throwIfNoEntry: false });
     if (!workspaceStat?.isDirectory() || workspaceStat.isSymbolicLink()) throw new Error("WORKSPACE_NOT_FOUND");
@@ -194,7 +220,7 @@ export class WorkspaceStore {
   }
 
   async readFile(id: string, ownerId: string, relativePath: string): Promise<string> {
-    const workspacePath = this.requireOwnedPath(id, ownerId);
+    const workspacePath = await this.requireOwnedPathAsync(id, ownerId);
     const filePath = resolveWorkspacePath(workspacePath, relativePath);
     let descriptor: number;
     try {
@@ -217,7 +243,7 @@ export class WorkspaceStore {
 
   async writeFile(id: string, ownerId: string, relativePath: string, content: string | Buffer): Promise<void> {
     this.assertActive();
-    const workspacePath = this.requireOwnedPath(id, ownerId);
+    const workspacePath = await this.requireOwnedPathAsync(id, ownerId);
     const filePath = resolveWorkspacePath(workspacePath, relativePath);
     const parentPath = path.dirname(filePath);
     fs.mkdirSync(parentPath, { recursive: true });
@@ -244,15 +270,16 @@ export class WorkspaceStore {
       if (!published) fs.rmSync(temporaryPath, { force: true });
     }
     const now = new Date().toISOString();
+    if (this.options.metadata) return this.options.metadata.touch(id,ownerId,now);
     this.persistence.database().run("UPDATE workspaces SET updated_at = ? WHERE id = ? AND owner_id = ?", [now, id, ownerId]);
     this.persistence.flush();
   }
 
   async remove(id: string, ownerId: string): Promise<boolean> {
     this.assertActive();
-    const record = this.getOwned(id, ownerId);
-    if (!record) return false;
-    const workspacePath = this.requireOwnedPath(id, ownerId);
+    const record = this.options.metadata ? await this.options.metadata.get(id) : this.getOwned(id,ownerId);
+    if (record?.ownerId !== ownerId) return false;
+    const workspacePath = this.checkedPath(id);
     const identity = fs.lstatSync(workspacePath);
     const tombstone = path.join(this.workspaceDir, `.delete-${id}-${randomUUID()}`);
     this.fileOperations.renameSync(workspacePath, tombstone);
@@ -262,6 +289,16 @@ export class WorkspaceStore {
       throw workspaceBoundaryChanged();
     }
     if (path.dirname(fs.realpathSync(tombstone)) !== this.workspaceDir) throw workspaceBoundaryChanged();
+    if (this.options.metadata) {
+      try {
+        if (!await this.options.metadata.remove(id,ownerId)) throw new Error("WORKSPACE_NOT_FOUND");
+      } catch (error) {
+        this.fileOperations.renameSync(tombstone,workspacePath);
+        throw error;
+      }
+      fs.rmSync(tombstone,{recursive:true,force:true});
+      return true;
+    }
     fs.rmSync(tombstone, { recursive: true, force: true });
     this.persistence.database().run("DELETE FROM workspaces WHERE id = ? AND owner_id = ?", [id, ownerId]);
     this.persistence.flush();
@@ -300,14 +337,19 @@ export class WorkspaceStore {
     await Promise.allSettled([...this.archiveImports]);
   }
 
-  private insert(input: { id: string; ownerId: string; name: string }): WorkspaceRecord {
+  private async insert(input: { id: string; ownerId: string; name: string }): Promise<WorkspaceRecord> {
     const now = new Date().toISOString();
+    const record = { ...input,createdAt:now,updatedAt:now };
+    if (this.options.metadata) {
+      await this.options.metadata.insert(record);
+      return record;
+    }
     this.persistence.database().run(
       "INSERT INTO workspaces (id, owner_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
       [input.id, input.ownerId, input.name, now, now],
     );
     this.persistence.flush();
-    return { id: input.id, ownerId: input.ownerId, name: input.name, createdAt: now, updatedAt: now };
+    return record;
   }
 
   private temporaryPath(id: string): string {

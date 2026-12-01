@@ -16,12 +16,22 @@ it('reads current production snapshots, rejects mutations and preserves writable
  for(const db of [prod,getDbPath(page)]){await getConnection(db);execRawSql(db,'CREATE TABLE items(id INTEGER PRIMARY KEY,title TEXT)');}
  execRawSql(prod,"INSERT INTO items(title) VALUES ('production')");execRawSql(getDbPath(page),"INSERT INTO items(title) VALUES ('test')");
  const app=Fastify();
+ const postgresContexts: unknown[] = [];
+ const postgres: NonNullable<Parameters<typeof handleApplicationData>[6]>["postgres"] = {
+  async transaction(context, run) {
+   postgresContexts.push(context);
+   return run({ async query() { return { rows: [{ title: 'postgres', viewer: context.visitorId }] }; } } as never);
+  },
+ };
  app.post('/:mode/:kind/:name',async(req,reply)=>{
   const p=req.params as any;
-  return handleApplicationData(req,reply,root,'preview','demo',`api/${p.kind}/${p.name}`,{visitor:{id:'preview',name:'preview'},...(p.mode==='production'?{readOnlyProduction:{databasePath:prod,ownerId:'owner'}}:p.mode.startsWith('rw-')?{previewData:{databasePath:prod,ownerId:'owner',readSource:p.mode==='rw-test-read'?'test':'production',writeSource:p.mode==='rw-test-write'?'test':'production'}}:{})});
+  return handleApplicationData(req,reply,root,'preview','demo',`api/${p.kind}/${p.name}`,{visitor:{id:'preview',name:'preview'},...(p.mode==='pg-production'?{previewData:{databasePath:prod,ownerId:'owner',readSource:'production',writeSource:'test'},postgres}:p.mode==='production'?{readOnlyProduction:{databasePath:prod,ownerId:'owner'}}:p.mode.startsWith('rw-')?{previewData:{databasePath:prod,ownerId:'owner',readSource:p.mode==='rw-test-read'?'test':'production',writeSource:p.mode==='rw-test-write'?'test':'production'}}:{})});
  });
  const query=async(mode:string)=>(await app.inject({method:'POST',url:`/${mode}/queries/list`,payload:{}})).json();
  try{
+  const pg = await query('pg-production');
+  expect(pg.success).toBe(true);
+  expect(postgresContexts).toEqual([expect.objectContaining({ visitorId: 'owner', ownerId: 'owner' })]);
   const first=JSON.stringify(await query('production'));
   expect(first).toContain('production');expect(first).toContain('owner');
   const before=(await getConnection(prod)).export();

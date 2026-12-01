@@ -348,6 +348,21 @@ describe("backend contract files", () => {
     expect(() => validateBackendContract(loadBackendContract(projectDir, { root: "backend" }))).not.toThrow();
   });
 
+  it("keeps the target resource when INSERT uses ON CONFLICT DO UPDATE", () => {
+    writeResource(projectDir, "work_items", {
+      mutations: {
+        mutations: {
+          "work_items.upsert": {
+            sql: "INSERT INTO work_items (id, title) VALUES (:id, :title) ON CONFLICT (id) DO UPDATE SET title = excluded.title",
+            params: { id: { type: "number" }, title: { type: "string" } },
+            access: "authenticated",
+          },
+        },
+      },
+    });
+    expect(() => validateBackendContract(loadBackendContract(projectDir, { root: "backend" }))).not.toThrow();
+  });
+
   it("validates INSERT SELECT fields across the target and source resources without a database", () => {
     writeResource(projectDir, "ai_subscriptions", {
       schema: {

@@ -8,7 +8,7 @@ export interface ModelSettingsHost {
  store:UserModelStore;
  publicUrl?:string;
  userId(request:FastifyRequest):string;
- isAuthenticated(request:FastifyRequest,user:string):boolean;
+ isAuthenticated(request:FastifyRequest,user:string):boolean|Promise<boolean>;
  authenticate(scope:FastifyInstance):Promise<void>;
  create(user:string):Promise<{ctx:Context;transport:{http(user:string,req:IncomingMessage,res:ServerResponse):Promise<boolean>;upgrade(user:string,req:IncomingMessage,socket:Duplex,head:Buffer):Promise<boolean>}}>;
  assets:{renderIndex(html:string):Promise<string>;resource(req:IncomingMessage,res:ServerResponse):Promise<boolean>;entry(file:string):Promise<{bytes:Buffer;mime:string}|null>};
@@ -43,7 +43,28 @@ export async function registerUserModelRoutes(app:FastifyInstance,host:ModelSett
    try{
     if(relative.startsWith('client/')){const asset=await host.assets.entry(relative.slice(7));if(!asset)return reply.status(404).send();return reply.type(asset.mime).send(asset.bytes);}
     if(relative.startsWith('plugins/')){reply.hijack();if(!await host.assets.resource(req.raw,reply.raw)){reply.raw.writeHead(404);reply.raw.end();}return;}
-    reply.hijack();const upgrade=upgrades.get(req.raw);upgrades.delete(req.raw);if(upgrade){if(!host.isAuthenticated(req,user)){upgrade.socket.destroy();return;}const timer=setInterval(()=>{if(!host.isAuthenticated(req,user))upgrade.socket.destroy();},1000);timer.unref();const close=()=>{clearInterval(timer);checks.delete(close);upgrade.socket.destroy();};checks.add(close);upgrade.socket.once('close',close);}const handled=upgrade?await native.transport.upgrade(user,req.raw,upgrade.socket,upgrade.head):await native.transport.http(user,req.raw,reply.raw);if(!handled){reply.raw.writeHead(404);reply.raw.end();}
+    reply.hijack();
+    const upgrade=upgrades.get(req.raw);
+    upgrades.delete(req.raw);
+    if(upgrade){
+     const authorized=async()=>{
+      try{return await host.isAuthenticated(req,user);}catch{return false;}
+     };
+     if(!await authorized()||upgrade.socket.destroyed){upgrade.socket.destroy();return;}
+     let checking=false;
+     const timer=setInterval(async()=>{
+      if(checking)return;
+      checking=true;
+      if(!await authorized())upgrade.socket.destroy();
+      checking=false;
+     },1000);
+     timer.unref();
+     const close=()=>{clearInterval(timer);checks.delete(close);upgrade.socket.destroy();};
+     checks.add(close);
+     upgrade.socket.once('close',close);
+    }
+    const handled=upgrade?await native.transport.upgrade(user,req.raw,upgrade.socket,upgrade.head):await native.transport.http(user,req.raw,reply.raw);
+    if(!handled){reply.raw.writeHead(404);reply.raw.end();}
    }finally{req.raw.url=original;if(originalHost===undefined)delete req.raw.headers.host;else req.raw.headers.host=originalHost;if(originalOrigin===undefined)delete req.raw.headers.origin;else req.raw.headers.origin=originalOrigin;}
   });
   rpc.all(base+'*',async()=>{});

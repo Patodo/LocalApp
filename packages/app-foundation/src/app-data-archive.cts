@@ -25,6 +25,12 @@ export type AppDataArchiveManifest = {
   files: Array<{ path: string; objectKey: string; sourceObjectKey?: string; contentType?: string; size: number; sha256: string }>;
 };
 
+export type PostgresAppDataArchiveManifest = Omit<AppDataArchiveManifest,"formatVersion" | "database"> & {
+  formatVersion: 2;
+  signature?: string;
+  database: { path: "database/app.dump"; backend: "postgresql"; schema: string; size: number; sha256: string };
+};
+
 type ExtractedEntry = { path: string; size: number; sha256: string };
 const MAX_MANIFEST_BYTES = 16 * 1024 * 1024;
 type ArchiveWriter = NodeJS.ReadWriteStream & {
@@ -84,7 +90,7 @@ async function appendArchiveEntry(archive: ArchiveWriter, source: Buffer | Reada
   await completed;
 }
 
-export async function createDataArchive(input: {
+type ArchiveInput = {
   outputPath: string;
   databasePath: string;
   application: { owner: string; name: string; version: number };
@@ -92,7 +98,14 @@ export async function createDataArchive(input: {
   objects: StoredObjectInfo[];
   openObject: (key: string) => Promise<{ body: Readable; contentType?: string } | null>;
   limits: ArchiveLimits;
-}): Promise<{ manifest: AppDataArchiveManifest; archiveSize: number }> {
+};
+export function createDataArchive(input: ArchiveInput & { postgresSchema: string; signManifest?: (manifest: PostgresAppDataArchiveManifest) => string }): Promise<{ manifest: PostgresAppDataArchiveManifest; archiveSize: number }>;
+export function createDataArchive(input: ArchiveInput & { postgresSchema?: never }): Promise<{ manifest: AppDataArchiveManifest; archiveSize: number }>;
+export async function createDataArchive(input: ArchiveInput & { postgresSchema?: string; signManifest?: (manifest: PostgresAppDataArchiveManifest) => string }):
+  Promise<{ manifest: AppDataArchiveManifest | PostgresAppDataArchiveManifest; archiveSize: number }> {
+  if (input.postgresSchema !== undefined && !/^app_[a-z0-9_]{1,48}$/.test(input.postgresSchema)) {
+    throw new AppDataError("APP_DATABASE_SCHEMA_INCOMPATIBLE","Invalid PostgreSQL application schema");
+  }
   if (input.objects.length > input.limits.maxFileEntries) {
     throw new AppDataError("APP_ARCHIVE_LIMIT_EXCEEDED", "Application file count exceeds archive limit");
   }
@@ -113,12 +126,11 @@ export async function createDataArchive(input: {
   archive.pipe(output);
 
   try {
-  const databaseEntry = {
-      path: "database/app.db" as const,
-      size: databaseSize,
-      sha256: await hashFile(input.databasePath),
-      schemaFingerprint: await computeSchemaFingerprint(input.databasePath),
-    };
+    const databaseDigest = await hashFile(input.databasePath);
+    const databaseEntry = input.postgresSchema
+      ? { path:"database/app.dump" as const, backend:"postgresql" as const, schema:input.postgresSchema, size:databaseSize, sha256:databaseDigest }
+      : { path:"database/app.db" as const, size:databaseSize, sha256:databaseDigest,
+          schemaFingerprint:await computeSchemaFingerprint(input.databasePath) };
     await appendArchiveEntry(archive, fs.createReadStream(input.databasePath), databaseEntry.path);
 
     const files: AppDataArchiveManifest["files"] = [];
@@ -162,17 +174,19 @@ export async function createDataArchive(input: {
       });
     }
 
-    const manifest: AppDataArchiveManifest = {
-      format: "localapp-app-data",
-      formatVersion: 1,
+    const manifestBase = {
+      format: "localapp-app-data" as const,
       createdAt: new Date().toISOString(),
       application: input.application,
       ...(sourceApplication.owner !== input.application.owner || sourceApplication.name !== input.application.name
         ? { sourceApplication }
         : {}),
-      database: databaseEntry,
       files,
     };
+    const manifest: AppDataArchiveManifest | PostgresAppDataArchiveManifest = databaseEntry.path === "database/app.dump"
+      ? { ...manifestBase,formatVersion:2,database:databaseEntry }
+      : { ...manifestBase,formatVersion:1,database:databaseEntry };
+    if (manifest.formatVersion === 2 && input.signManifest) manifest.signature = input.signManifest(manifest);
     const manifestBytes = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`);
     expandedBytes += manifestBytes.length;
     if (expandedBytes > input.limits.maxExpandedBytes) {
@@ -213,11 +227,11 @@ function openEntry(zipFile: yauzl.ZipFile, entry: yauzl.Entry): Promise<NodeJS.R
   });
 }
 
-function assertEntryPath(name: string): void {
+function assertEntryPath(name: string, postgres: boolean): void {
   if (name.includes("\\") || name.startsWith("/") || name.endsWith("/") || path.posix.normalize(name) !== name || name.split("/").includes("..")) {
     throw new AppDataError("APP_ARCHIVE_INVALID_PATH", `Invalid archive entry path: ${name}`);
   }
-  if (name !== "localapp-data.json" && name !== "database/app.db" && !/^files\/\d{6}$/.test(name)) {
+  if (name !== "localapp-data.json" && name !== (postgres ? "database/app.dump" : "database/app.db") && !/^files\/\d{6}$/.test(name)) {
     throw new AppDataError("APP_ARCHIVE_INVALID_PATH", `Unexpected archive entry path: ${name}`);
   }
 }
@@ -231,7 +245,7 @@ function stagingPath(stagingDir: string, entryName: string): string {
   return resolved;
 }
 
-async function extractEntries(zipFile: yauzl.ZipFile, stagingDir: string, limits: ArchiveLimits): Promise<Map<string, ExtractedEntry>> {
+async function extractEntries(zipFile: yauzl.ZipFile, stagingDir: string, limits: ArchiveLimits, postgres: boolean): Promise<Map<string, ExtractedEntry>> {
   const extracted = new Map<string, ExtractedEntry>();
   let expandedBytes = 0;
   await new Promise<void>((resolve, reject) => {
@@ -248,7 +262,7 @@ async function extractEntries(zipFile: yauzl.ZipFile, stagingDir: string, limits
     zipFile.on("end", resolve);
     zipFile.on("entry", (entry) => {
       void (async () => {
-        assertEntryPath(entry.fileName);
+        assertEntryPath(entry.fileName,postgres);
         if (extracted.has(entry.fileName)) {
           throw new AppDataError("APP_ARCHIVE_DUPLICATE_ENTRY", `Duplicate archive entry: ${entry.fileName}`);
         }
@@ -281,7 +295,7 @@ async function extractEntries(zipFile: yauzl.ZipFile, stagingDir: string, limits
   return extracted;
 }
 
-function parseManifest(filePath: string): AppDataArchiveManifest {
+function parseManifest(filePath: string, version: 1 | 2): AppDataArchiveManifest | PostgresAppDataArchiveManifest {
   let value: unknown;
   try {
     value = JSON.parse(fs.readFileSync(filePath, "utf8"));
@@ -289,8 +303,8 @@ function parseManifest(filePath: string): AppDataArchiveManifest {
     throw new AppDataError("APP_ARCHIVE_MANIFEST_INVALID", "Archive manifest is not valid JSON");
   }
   if (!value || typeof value !== "object") throw new AppDataError("APP_ARCHIVE_MANIFEST_INVALID", "Archive manifest is invalid");
-  const manifest = value as AppDataArchiveManifest;
-  if (manifest.format !== "localapp-app-data" || manifest.formatVersion !== 1 || !manifest.application || !manifest.database || !Array.isArray(manifest.files)) {
+  const manifest = value as AppDataArchiveManifest | PostgresAppDataArchiveManifest;
+  if (manifest.format !== "localapp-app-data" || manifest.formatVersion !== version || !manifest.application || !manifest.database || !Array.isArray(manifest.files)) {
     throw new AppDataError("APP_ARCHIVE_FORMAT_UNSUPPORTED", "Unsupported application data archive format");
   }
   return manifest;
@@ -304,27 +318,49 @@ function assertEntryMatches(entry: ExtractedEntry | undefined, expected: { size:
   return entry;
 }
 
-export async function extractAndValidateDataArchive(input: {
+type ExtractInput = {
   archivePath: string;
   stagingDir: string;
   expectedApplication: { owner: string; name: string; maxVersion?: number };
   limits: ArchiveLimits;
-}): Promise<{ manifest: AppDataArchiveManifest; databasePath: string; files: Array<{ path: string; objectKey: string; contentType?: string }> }> {
+};
+type PostgresArchiveTarget = {
+  schema: string; version: number;
+  verifyManifest(manifest: PostgresAppDataArchiveManifest): boolean;
+};
+type ValidatedArchive<T> = { manifest: T; databasePath: string; files: Array<{ path: string; objectKey: string; contentType?: string }> };
+
+export function extractAndValidateDataArchive(input: ExtractInput & { postgres?: never }):
+  Promise<ValidatedArchive<AppDataArchiveManifest>>;
+export function extractAndValidateDataArchive(input: ExtractInput & { postgres: PostgresArchiveTarget }):
+  Promise<ValidatedArchive<PostgresAppDataArchiveManifest>>;
+export async function extractAndValidateDataArchive(input: ExtractInput & { postgres?: PostgresArchiveTarget }):
+  Promise<ValidatedArchive<AppDataArchiveManifest | PostgresAppDataArchiveManifest>> {
   if (fs.statSync(input.archivePath).size > input.limits.maxCompressedBytes) {
     throw new AppDataError("APP_ARCHIVE_LIMIT_EXCEEDED", "Compressed archive exceeds size limit");
   }
   fs.rmSync(input.stagingDir, { recursive: true, force: true });
   fs.mkdirSync(input.stagingDir, { recursive: true });
   try {
-    const extracted = await extractEntries(await openZip(input.archivePath), input.stagingDir, input.limits);
+    const extracted = await extractEntries(await openZip(input.archivePath), input.stagingDir, input.limits, Boolean(input.postgres));
     const manifestEntry = extracted.get("localapp-data.json");
     if (!manifestEntry) throw new AppDataError("APP_ARCHIVE_ENTRY_MISSING", "Archive manifest is missing");
     if (manifestEntry.size > MAX_MANIFEST_BYTES) throw new AppDataError("APP_ARCHIVE_LIMIT_EXCEEDED", "Archive manifest exceeds size limit");
-    const manifest = parseManifest(manifestEntry.path);
+    const manifest = parseManifest(manifestEntry.path,input.postgres ? 2 : 1);
+    if (manifest.formatVersion === 2 && !input.postgres?.verifyManifest(manifest)) {
+      throw new AppDataError("APP_ARCHIVE_SIGNATURE_INVALID","PostgreSQL archive signature did not verify");
+    }
     if (manifest.application.owner !== input.expectedApplication.owner || manifest.application.name !== input.expectedApplication.name) {
       throw new AppDataError("APP_ARCHIVE_IDENTITY_MISMATCH", "Data archive belongs to another application");
     }
-    if (manifest.database.path !== "database/app.db") {
+    if (manifest.formatVersion === 2 && (
+      manifest.database.path !== "database/app.dump" || manifest.database.backend !== "postgresql" ||
+      manifest.database.schema !== input.postgres?.schema || manifest.application.version !== input.postgres?.version ||
+      manifest.sourceApplication !== undefined
+    )) {
+      throw new AppDataError("APP_DATABASE_SCHEMA_INCOMPATIBLE","PostgreSQL archive does not match the current application database");
+    }
+    if (manifest.formatVersion === 1 && manifest.database.path !== "database/app.db") {
       throw new AppDataError("APP_ARCHIVE_MANIFEST_INVALID", "Archive database path is invalid");
     }
     if (manifest.files.length > input.limits.maxFileEntries) {
@@ -360,7 +396,7 @@ export async function extractAndValidateDataArchive(input: {
     for (const entryName of extracted.keys()) {
       if (!expectedEntries.has(entryName)) throw new AppDataError("APP_ARCHIVE_UNDECLARED_ENTRY", `Archive entry is not declared: ${entryName}`);
     }
-    if (await computeSchemaFingerprint(database.path) !== manifest.database.schemaFingerprint) {
+    if (manifest.formatVersion === 1 && await computeSchemaFingerprint(database.path) !== manifest.database.schemaFingerprint) {
       throw new AppDataError("APP_ARCHIVE_SCHEMA_FINGERPRINT_MISMATCH", "Archive database schema fingerprint does not match its manifest");
     }
     return { manifest, databasePath: database.path, files };

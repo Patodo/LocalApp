@@ -8,7 +8,7 @@ export interface DevelopmentNativeHost {
     entry(filename:string):Promise<{bytes:Buffer;mime:string}|null>;
   };
   user(request: import("fastify").FastifyRequest): string;
-  authorized(request: import("fastify").FastifyRequest, userId: string, projectId: string): boolean;
+  authorized(request: import("fastify").FastifyRequest, userId: string, projectId: string): boolean | Promise<boolean>;
   runtime(project: string, user: string, provider?: string): Promise<{ nativeApi(): Promise<{ transport: {
     http(user: string, request: IncomingMessage, reply: ServerResponse): Promise<boolean>;
     upgrade(user: string, request: IncomingMessage, socket: Duplex, head: Buffer): Promise<boolean>;
@@ -66,9 +66,17 @@ export async function registerDevelopmentNative(app: FastifyInstance, host: Deve
       try {
         const upgrade = upgrades.get(request.raw); upgrades.delete(request.raw);
         if (upgrade) {
-          const authorized = () => { try { return host.authorized(request, user, id); } catch { return false; } };
-          if (!authorized()) { upgrade.socket.destroy(); return; }
-          const timer = setInterval(() => { if (!authorized()) upgrade.socket.destroy(); }, 1000);
+          const authorized = async () => {
+            try { return await host.authorized(request, user, id); } catch { return false; }
+          };
+          if (!await authorized() || upgrade.socket.destroyed) { upgrade.socket.destroy(); return; }
+          let checking = false;
+          const timer = setInterval(async () => {
+            if (checking) return;
+            checking = true;
+            if (!await authorized()) upgrade.socket.destroy();
+            checking = false;
+          }, 1000);
           timer.unref();
           const close = () => { clearInterval(timer); connectionChecks.delete(close); upgrade.socket.destroy(); };
           connectionChecks.add(close);

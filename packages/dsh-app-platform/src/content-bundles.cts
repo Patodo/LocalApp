@@ -90,7 +90,11 @@ export function canExportFile(
   owner: string,
 ): boolean {
   if (!/^[0-9a-f]{20}\.[a-z0-9]+$/i.test(key)) return false;
-  if (user === owner) return true;
+  return user === owner || isFileUploader(pageDir, key, user);
+}
+
+export function isFileUploader(pageDir: string, key: string, user: string): boolean {
+  if (!/^[0-9a-f]{20}\.[a-z0-9]+$/i.test(key)) return false;
   try {
     return (
       JSON.parse(
@@ -185,19 +189,18 @@ export class ContentBundles {
       throw new BundleError(404, "打包任务不存在或已过期");
     return this.public(job);
   }
-  download(
+  async download(
     id: string,
     scope: string,
     user: string,
-    authorize: (file: BundleFile) => boolean,
-  ): string {
+    authorize: (files: BundleFile[], objectKeys?: string[][]) => Promise<void>,
+  ): Promise<string> {
     this.get(id, scope, user);
     const job = this.jobs.get(id)!;
     if (job.state !== "completed")
       throw new BundleError(409, "打包任务尚未完成");
-    for (const file of job.files)
-      if (!authorize(file))
-        throw new BundleError(403, `文件读取权限已失效：${file.key}`);
+    await authorize(job.files, job.objectKeys);
+    this.get(id, scope, user);
     return path.join(this.root, id + ".zip");
   }
   create(

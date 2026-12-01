@@ -5,11 +5,12 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { inspectAppPackage } from "@localapp/app-foundation/app-package";
 import { createAppDataExport, isAppBackupId } from "@localapp/app-foundation/app-data-service";
+type SyncPeerConnection = { baseUrl: string; apiKey: string; verifiedUserId: string | null; protocolVersion: number | null };
 export interface SyncPeers {
-  findIdByName(name: string): string | null;
-  loadForCheck(id: string): { baseUrl: string; apiKey: string; verifiedUserId: string | null; protocolVersion: number | null } | null;
+  findIdByName(name: string): string | null | Promise<string | null>;
+  loadForCheck(id: string): SyncPeerConnection | null | Promise<SyncPeerConnection | null>;
 }
-import { SyncJobStore, type SyncJobRecord, type SyncJobStatus } from "@localapp/dsh-app-sync/sync-job-store";
+import { type SyncJobs, type SyncJobRecord, type SyncJobStatus } from "@localapp/dsh-app-sync/sync-job-store";
 import { getPageDir, readPageMeta } from "@localapp/app-foundation/page-storage";
 
 const TERMINAL = new Set<SyncJobStatus>(["completed", "rolled-back", "failed", "recovery-required"]);
@@ -29,7 +30,8 @@ const PEER_ERROR_CODES = new Set([
   "APP_DATA_ROLLBACK_FAILED", "APP_DATABASE_NOT_FOUND", "APP_DATA_OPERATION_BUSY",
 ]);
 
-interface AppSyncSourceOptions {
+export interface AppSyncSourceOptions {
+  usesPostgres?(owner: string, app: string): boolean;
   uploadTimeoutMs?: number;
   commitTimeoutMs?: number;
   commitRetryDelayMs?: number;
@@ -55,12 +57,12 @@ export class AppSyncSource {
 
   constructor(
     private readonly dataDir: string,
-    readonly jobs: SyncJobStore,
+    readonly jobs: SyncJobs,
     private readonly peers: SyncPeers,
     private readonly options: AppSyncSourceOptions = {},
   ) {}
 
-  resolvePeerName(name: string): string | null {
+  resolvePeerName(name: string) {
     return this.peers.findIdByName(name);
   }
 
@@ -81,15 +83,18 @@ export class AppSyncSource {
   } | {
     ownerId: string; appName: string; peerId: string; withData: true; confirmation: string;
   }): Promise<SyncJobRecord> {
+    if (input.withData && this.options.usesPostgres?.(input.ownerId, input.appName)) {
+      throw new SyncSourceError(409, "This operation requires a PostgreSQL application data archive", "APP_DATA_POSTGRES_ARCHIVE_UNAVAILABLE");
+    }
     const syncId = randomUUID();
-    const job = this.jobs.create({ ...input, syncId });
+    const job = await this.jobs.create({ ...input, syncId });
     let dataExport: { archivePath: string; cleanup: () => void } | undefined;
     try {
-      this.change(job.id, "staging");
+      await this.change(job.id, "staging");
       const active = await activePackage(this.dataDir, input.ownerId, input.appName);
-      this.jobs.setPackage(job.id, { appVersion: active.appVersion, packageDigest: active.digest, packageSize: active.size });
-      this.change(job.id, "validating");
-      const target = this.peers.loadForCheck(input.peerId);
+      await this.jobs.setPackage(job.id, { appVersion: active.appVersion, packageDigest: active.digest, packageSize: active.size });
+      await this.change(job.id, "validating");
+      const target = await this.peers.loadForCheck(input.peerId);
       if (!target) throw new SyncSourceError(404, "Peer not found", "PEER_NOT_FOUND");
       if (input.withData && !target.verifiedUserId) {
         throw new SyncSourceError(409, "Peer must be checked before application data can be synchronized", "PEER_NOT_VERIFIED");
@@ -107,7 +112,7 @@ export class AppSyncSource {
         });
         dataDigest = await sha256File(dataExport.archivePath);
         dataSize = fs.statSync(dataExport.archivePath).size;
-        this.jobs.setData(job.id, { dataDigest, dataSize });
+        await this.jobs.setData(job.id, { dataDigest, dataSize });
       }
       const response = await peerFetch(`${target.baseUrl}/api/peer/sync-sessions`, target.apiKey, {
         method: "POST",
@@ -120,7 +125,7 @@ export class AppSyncSource {
         }),
       });
       if (!response.ok) throw await sourceResponseError(response);
-      this.change(job.id, "backing-up");
+      await this.change(job.id, "backing-up");
       const controller = new AbortController();
       this.controllers.set(job.id, controller);
       this.activePeers.set(job.id, { baseUrl: target.baseUrl, apiKey: target.apiKey });
@@ -128,10 +133,10 @@ export class AppSyncSource {
         this.run(job.id, active.path, dataExport?.archivePath, target.baseUrl, target.apiKey, controller, dataExport?.cleanup));
       this.runs.add(run);
       void run.finally(() => this.runs.delete(run)).catch(() => undefined);
-      return this.jobs.get(job.id)!;
+      return (await this.jobs.get(job.id))!;
     } catch (error) {
       dataExport?.cleanup();
-      this.fail(job.id, error);
+      await this.fail(job.id, error);
       throw error;
     }
   }
@@ -143,10 +148,10 @@ export class AppSyncSource {
   }
 
   async cancel(id: string, ownerId: string): Promise<SyncJobRecord> {
-    const job = this.jobs.getOwned(id, ownerId);
+    const job = await this.jobs.getOwned(id, ownerId);
     if (!job) throw new SyncSourceError(404, "Synchronization job not found", "SYNC_JOB_NOT_FOUND");
     if (!CANCELLABLE.has(job.status)) throw new SyncSourceError(409, "Synchronization can no longer be cancelled", "SYNC_CANNOT_CANCEL");
-    const target = this.activePeers.get(id) ?? this.peers.loadForCheck(job.peerId);
+    const target = this.activePeers.get(id) ?? await this.peers.loadForCheck(job.peerId);
     if (!target) throw new SyncSourceError(409, "Peer is unavailable; cancellation cannot be verified", "SYNC_CANNOT_CANCEL");
     {
       const deadline = createDeadlineSignal(undefined, this.options.cancelTimeoutMs ?? 10_000);
@@ -176,9 +181,9 @@ export class AppSyncSource {
 
   private async run(jobId: string, packagePath: string, dataPath: string | undefined, baseUrl: string, apiKey: string, controller: AbortController, cleanupData?: () => void): Promise<void> {
     try {
-      const job = this.jobs.get(jobId);
+      const job = await this.jobs.get(jobId);
       if (!job || TERMINAL.has(job.status)) return;
-      this.change(jobId, "installing");
+      if ((await this.change(jobId, "installing")).status !== "installing") return;
       const uploadDeadline = createDeadlineSignal(controller.signal, this.options.uploadTimeoutMs ?? 60_000);
       let upload: Response;
       try {
@@ -194,7 +199,7 @@ export class AppSyncSource {
         throw error;
       } finally { uploadDeadline.dispose(); }
       if (!upload.ok) throw await sourceResponseError(upload);
-      const current = this.jobs.get(jobId);
+      const current = await this.jobs.get(jobId);
       if (current?.withData) {
         if (!dataPath || current.dataSize === null) throw new SyncSourceError(409, "Data archive is unavailable", "SYNC_DATA_REQUIRED");
         const dataDeadline = createDeadlineSignal(controller.signal, this.options.uploadTimeoutMs ?? 60_000);
@@ -213,11 +218,11 @@ export class AppSyncSource {
         } finally { dataDeadline.dispose(); }
         if (!dataUpload.ok) throw await sourceResponseError(dataUpload);
       }
-      if (TERMINAL.has(this.jobs.get(jobId)!.status)) return;
-      this.change(jobId, "activating");
+      if (TERMINAL.has((await this.jobs.get(jobId))!.status)) return;
+      if ((await this.change(jobId, "activating")).status !== "activating") return;
       await this.commitUntilTerminal(jobId, baseUrl, apiKey, controller);
     } catch (error) {
-      if (!TERMINAL.has(this.jobs.get(jobId)?.status ?? "failed")) this.fail(jobId, error);
+      if (!TERMINAL.has((await this.jobs.get(jobId))?.status ?? "failed")) await this.fail(jobId, error);
     } finally {
       cleanupData?.();
       this.controllers.delete(jobId);
@@ -226,7 +231,7 @@ export class AppSyncSource {
   }
 
   private async commitUntilTerminal(jobId: string, baseUrl: string, apiKey: string, controller: AbortController): Promise<void> {
-    const job = this.jobs.get(jobId)!;
+    const job = (await this.jobs.get(jobId))!;
     const timeoutMs = this.options.commitTimeoutMs ?? 60_000;
     const deadlineAt = Date.now() + timeoutMs;
     let lastError: unknown;
@@ -244,15 +249,15 @@ export class AppSyncSource {
             backupId = await validatedCommitBackupId(response, job);
           } catch (error) {
             const message = error instanceof Error ? error.message : "Target commit response is invalid";
-            this.change(jobId, "recovery-required", message);
+            await this.change(jobId, "recovery-required", message);
             return;
           }
-          this.change(jobId, "completed", undefined, backupId ?? undefined);
+          await this.change(jobId, "completed", undefined, backupId ?? undefined);
           return;
         }
         const error = await sourceResponseError(response);
         if (error.code !== "SYNC_COMMIT_IN_PROGRESS") {
-          this.change(jobId, ["APP_INSTALL_RECOVERY_REQUIRED", "SYNC_RECOVERY_REQUIRED", "APP_DATA_ROLLBACK_FAILED"].includes(error.code)
+          await this.change(jobId, ["APP_INSTALL_RECOVERY_REQUIRED", "SYNC_RECOVERY_REQUIRED", "APP_DATA_ROLLBACK_FAILED"].includes(error.code)
             ? "recovery-required" : "failed", error.message);
           return;
         }
@@ -264,17 +269,17 @@ export class AppSyncSource {
       const delay = Math.min(this.options.commitRetryDelayMs ?? 100, Math.max(0, deadlineAt - Date.now()));
       if (delay > 0) await abortableDelay(delay, controller.signal);
     }
-    this.change(jobId, "recovery-required", lastError instanceof Error
+    await this.change(jobId, "recovery-required", lastError instanceof Error
       ? "Target commit outcome could not be verified before the deadline"
       : "Target commit deadline expired before its outcome could be verified");
   }
 
-  private fail(id: string, error: unknown): SyncJobRecord {
+  private fail(id: string, error: unknown): Promise<SyncJobRecord> {
     return this.change(id, "failed", error instanceof SyncSourceError ? error.message : "Synchronization failed");
   }
 
-  private change(id: string, status: SyncJobStatus, error?: string, backupId?: string): SyncJobRecord {
-    const job = this.jobs.transition(id, status, error, backupId);
+  private async change(id: string, status: SyncJobStatus, error?: string, backupId?: string): Promise<SyncJobRecord> {
+    const job = await this.jobs.transition(id, status, error, backupId);
     this.events(id).emit("status", job);
     return job;
   }

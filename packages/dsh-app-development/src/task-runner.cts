@@ -42,12 +42,13 @@ export interface TaskRunnerOptions {
   taskDir: string;
   supervisorPath: string;
   allowedExecutables?: Record<string, string>;
-  authorizeExecution?: (userId: string) => boolean;
+  authorizeExecution?: (userId: string) => boolean | Promise<boolean>;
   processController?: ProcessTreeController;
   platform?: NodeJS.Platform;
 }
 
 interface ActiveTask {
+  record: TaskRecord;
   child: ChildProcess;
   readyPath: string;
   startPath: string;
@@ -104,9 +105,9 @@ export class TaskRunner {
   async start(input: StartTaskInput): Promise<TaskRecord> {
     if (this.stopped) throw new Error("Task runner is stopped");
     validateStartInput(input);
-    const authorized = this.options.authorizeExecution?.(input.requestedBy) ?? false;
+    const authorized = await this.options.authorizeExecution?.(input.requestedBy) ?? false;
     if (!authorized) throw new Error("ADMIN_EXECUTION_REQUIRED");
-    const workspacePath = this.options.workspaceStore.requireOwnedPath(input.workspaceId, input.requestedBy);
+    const workspacePath = await this.options.workspaceStore.requireOwnedPathAsync(input.workspaceId, input.requestedBy);
     const executablePath = this.allowedExecutables.get(input.executable);
     if (!executablePath) throw new Error(`Executable is not an allowlisted executable: ${input.executable}`);
 
@@ -115,7 +116,7 @@ export class TaskRunner {
     fs.writeFileSync(outputPath, "", { mode: 0o600 });
     let record: TaskRecord;
     try {
-      record = this.options.taskStore.create({ ...input, id, outputPath, status: "running" });
+      record = await this.options.taskStore.createAsync({ ...input, id, outputPath, status: "running" });
     } catch (error) {
       fs.rmSync(outputPath, { force: true });
       throw error;
@@ -147,7 +148,7 @@ export class TaskRunner {
       });
     } catch (error) {
       if (output !== null) fs.closeSync(output);
-      const failure = this.finishSpawnFailure(record.id, error);
+      const failure = await this.finishSpawnFailure(record.id, error);
       setImmediate(() => this.emitters.delete(record.id));
       return Promise.reject(failure);
     }
@@ -158,50 +159,47 @@ export class TaskRunner {
     }
     let closeActive!: () => void;
     const closed = new Promise<void>((resolve) => { closeActive = resolve; });
-    const active: ActiveTask = { child, readyPath, startPath, desiredStatus: null, timer: null, closed };
+    const active: ActiveTask = { record,child, readyPath, startPath, desiredStatus: null, timer: null, closed };
     this.active.set(record.id, active);
 
-    child.once("close", (code, signal) => {
+    let finalizing = false;
+    const finalize = async (status: Exclude<TaskStatus,"running">, input: { exitCode?: number | null; error?: string | null }) => {
+      if (finalizing) return;
+      finalizing = true;
       if (active.timer) clearTimeout(active.timer);
       cleanupSupervisorHandshake(active);
-      this.active.delete(record.id);
-      const current = this.options.taskStore.get(record.id);
-      if (current?.status === "running") {
-        const desired = active.desiredStatus;
-        const status = desired ?? (code === 0 ? "succeeded" : "failed");
-        const finished = this.options.taskStore.finish(record.id, status, {
-          exitCode: code,
-          error: status === "failed" ? `Process exited with ${code ?? signal ?? "unknown status"}` : null,
-        });
-        this.emit(record.id, finished);
+      try {
+        const current = await this.options.taskStore.getAsync(record.id);
+        if (current?.status === "running") {
+          const finished = await this.options.taskStore.finishAsync(record.id,status,input);
+          active.record = finished;
+          this.emit(record.id,finished);
+        }
+      } catch (error) {
+        console.error("Could not persist task completion", error);
+      } finally {
+        this.active.delete(record.id);
+        closeActive();
+        setImmediate(() => this.emitters.delete(record.id));
       }
-      closeActive();
-      setImmediate(() => this.emitters.delete(record.id));
+    };
+    child.once("close", (code,signal) => {
+      const status = active.desiredStatus ?? (code === 0 ? "succeeded" : "failed");
+      void finalize(status,{exitCode:code,error:status === "failed" ? `Process exited with ${code ?? signal ?? "unknown status"}` : null});
     });
-    child.once("error", (error) => {
-      if (active.timer) clearTimeout(active.timer);
-      cleanupSupervisorHandshake(active);
-      this.active.delete(record.id);
-      const current = this.options.taskStore.get(record.id);
-      if (current?.status === "running") {
-        const failed = this.options.taskStore.finish(record.id, "failed", { error: boundedError(error) });
-        this.emit(record.id, failed);
-      }
-      closeActive();
-      setImmediate(() => this.emitters.delete(record.id));
-    });
+    child.once("error", error => { void finalize("failed",{error:boundedError(error)}); });
 
     try {
       await once(child, "spawn");
     } catch (error) {
-      const current = this.options.taskStore.get(record.id);
-      if (current?.status === "running") this.finishSpawnFailure(record.id, error);
+      const current = await this.options.taskStore.getAsync(record.id);
+      if (current?.status === "running") await this.finishSpawnFailure(record.id, error);
       throw error;
     }
 
     if (!child.pid) {
       const error = new Error("Spawned task has no process ID");
-      this.finishSpawnFailure(record.id, error);
+      await this.finishSpawnFailure(record.id, error);
       throw error;
     }
     let started: TaskRecord;
@@ -211,32 +209,41 @@ export class TaskRunner {
       if (!processIdentity || !processIdentity.includes(identityToken) || !processIdentity.includes("task-supervisor.mjs")) {
         throw new Error("Unable to establish task process identity");
       }
-      started = this.options.taskStore.setPid(record.id, child.pid, processIdentity);
+      started = await this.options.taskStore.setPidAsync(record.id, child.pid, processIdentity);
       if (this.stopped) throw new Error("Task runner is stopped");
+      if (started.status !== "running") throw new Error("Task stopped before execution");
       writeDurableExclusive(startPath, identityToken);
     } catch (error) {
       await this.processController.terminateAndWait(child.pid).catch(() => undefined);
-      const current = this.options.taskStore.get(record.id);
-      if (current?.status === "running") this.finishSpawnFailure(record.id, error);
+      const current = await this.options.taskStore.getAsync(record.id);
+      if (current?.status === "running") await this.finishSpawnFailure(record.id, error);
       throw error;
     }
-    active.timer = setTimeout(() => void this.terminate(record.id, "timed_out"), input.timeoutMs);
+    active.timer = setTimeout(() => void this.terminate(record.id, "timed_out").catch(error => console.error("Could not stop timed-out task",error)), input.timeoutMs);
     active.timer.unref();
 
+    active.record = started;
     this.emit(record.id, started);
     return started;
   }
 
   async cancel(id: string): Promise<TaskRecord> {
-    const record = this.options.taskStore.get(id);
+    const record = await this.options.taskStore.getAsync(id);
     if (!record) throw new Error("TASK_NOT_FOUND");
     if (record.status !== "running") return record;
     await this.terminate(id, "cancelled");
-    return this.options.taskStore.get(id)!;
+    return (await this.options.taskStore.getAsync(id))!;
   }
 
   logs(id: string, cursor: number): TaskLogChunk {
-    const outputPath = this.options.taskStore.outputPath(id);
+    return this.readLogs(this.options.taskStore.outputPath(id),cursor);
+  }
+
+  async logsAsync(id: string, cursor: number): Promise<TaskLogChunk> {
+    return this.readLogs(await this.options.taskStore.outputPathAsync(id),cursor);
+  }
+
+  private readLogs(outputPath: string | null, cursor: number): TaskLogChunk {
     if (!outputPath) throw new Error("TASK_NOT_FOUND");
     const size = fs.statSync(outputPath, { throwIfNoEntry: false })?.size ?? 0;
     let safeCursor = Number.isSafeInteger(cursor) && cursor >= 0 ? Math.min(cursor, size) : 0;
@@ -271,13 +278,13 @@ export class TaskRunner {
   }
 
   async reconcileRunning(): Promise<number> {
-    const running = this.options.taskStore.listRunning();
+    const running = await this.options.taskStore.listRunningAsync();
     for (const task of running) {
       if (task.pid && task.processIdentity) {
         const liveIdentity = await this.processController.processIdentity(task.pid);
         if (liveIdentity === task.processIdentity) await this.processController.terminateAndWait(task.pid);
       }
-      this.options.taskStore.finish(task.id, "interrupted", { error: "Server restarted while task was running" });
+      await this.options.taskStore.finishAsync(task.id, "interrupted", { error: "Server restarted while task was running" });
     }
     return running.length;
   }
@@ -285,8 +292,8 @@ export class TaskRunner {
   private async terminate(id: string, status: "cancelled" | "timed_out" | "interrupted"): Promise<void> {
     const active = this.active.get(id);
     if (!active) {
-      const record = this.options.taskStore.get(id);
-      if (record?.status === "running") this.emit(id, this.options.taskStore.finish(id, status));
+      const record = await this.options.taskStore.getAsync(id);
+      if (record?.status === "running") this.emit(id, await this.options.taskStore.finishAsync(id, status));
       return;
     }
     if (!active.desiredStatus) active.desiredStatus = status;
@@ -296,12 +303,12 @@ export class TaskRunner {
       if (active.child.pid) await this.processController.signalTree(active.child.pid, true);
       await waitBounded(active.closed, 1_000);
     }
-    const current = this.options.taskStore.get(id);
-    if (current?.status === "running") this.emit(id, this.options.taskStore.finish(id, status));
+    const current = await this.options.taskStore.getAsync(id);
+    if (current?.status === "running") this.emit(id, await this.options.taskStore.finishAsync(id, status));
   }
 
-  private finishSpawnFailure(id: string, error: unknown): Error {
-    const failed = this.options.taskStore.finish(id, "failed", { error: boundedError(error) });
+  private async finishSpawnFailure(id: string, error: unknown): Promise<Error> {
+    const failed = await this.options.taskStore.finishAsync(id, "failed", { error: boundedError(error) });
     this.emit(id, failed);
     return error instanceof Error ? error : new Error(String(error));
   }
@@ -330,7 +337,7 @@ export class TaskRunner {
       const content = `${text}\n`;
       const cursor = fs.statSync(outputPath).size;
       fs.appendFileSync(outputPath, content);
-      const task = this.options.taskStore.get(id);
+      const task = this.active.get(id)?.record;
       if (task) {
         this.emitters.get(id)?.emit("event", {
           type: "log",
