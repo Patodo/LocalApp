@@ -109,12 +109,14 @@ function shell(app: RemoteApp) {
   const base = `/remote/${app.id}/proxy/`;
   const options = JSON.stringify({ baseUrl: base, directoryUrl: `/remote/${app.id}/users` });
   return `<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${escapeHtml(app.title)} · LocalApp</title><link rel="icon" href="/home/localapp-icon.svg" type="image/svg+xml">
+<title>${escapeHtml(app.title)} · LocalApp</title><link rel="stylesheet" href="/home/remote-app-guide.css"><link rel="icon" href="/home/localapp-icon.svg" type="image/svg+xml">
 <style>body{margin:0;font:14px system-ui,sans-serif}#localapp-titlebar{user-select:none;-webkit-user-select:none;display:flex;align-items:center;gap:16px;height:48px;padding:0 16px;border-bottom:3px solid;border-image:linear-gradient(90deg,#6366f1,#d946ef,#fb923c) 1}#localapp-title-notice{min-width:0;flex:1;text-align:center}#localapp-title-notice .notice-trigger{display:inline-block;box-sizing:border-box;max-width:100%;padding:5px 10px;border:1px solid currentColor;border-radius:6px;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle;cursor:pointer;user-select:none;-webkit-user-select:none}#localapp-title-notice .notice-full{box-sizing:border-box;margin:56px auto 0;width:min(24rem,calc(100vw - 24px));padding:16px;border:1px solid #d4d4d4;border-radius:16px;background:Canvas;color:CanvasText;text-align:left;box-shadow:0 4px 16px #0002}#localapp-title-notice:has(.notice-full:popover-open) .notice-trigger{opacity:0;pointer-events:none}#localapp-title-notice .notice-full p{user-select:text;-webkit-user-select:text;max-height:40vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}#localapp-title-notice .notice-actions{display:flex;gap:8px}#localapp-title-notice [data-level=info]{color:#075985;background:#f0f9ff}#localapp-title-notice [data-level=success]{color:#065f46;background:#ecfdf5}#localapp-title-notice [data-level=warning]{color:#92400e;background:#fffbeb}#localapp-title-notice [data-level=error]{color:#b91c1c;background:#fef2f2}#remote-app{height:calc(100dvh - 51px);overflow:auto}</style>
-<header id="localapp-titlebar" data-localapp-notice-ribbon><a href="/">LocalApp</a><strong>${escapeHtml(app.title)}</strong><div id="localapp-title-notice"></div></header><main id="remote-app"><p role="status">正在加载应用…</p></main>
+<header id="localapp-titlebar" data-localapp-notice-ribbon><a href="/">LocalApp</a><strong>${escapeHtml(app.title)}</strong><div id="localapp-title-notice"></div><div id="remote-app-guide-slot" hidden></div></header><main id="remote-app"><p role="status">正在加载应用…</p></main>
 <script type="module">
 import { animateTitleNoticeLiquid, stopTitleNoticeLiquid } from "/home/title-notice-liquid.mjs";
+import { mountRemoteAppGuides } from "/home/remote-app-guide.mjs";
 const root = document.getElementById("remote-app");
+const guides = mountRemoteAppGuides(root, document.getElementById("remote-app-guide-slot"));
 const options = ${options};
 options.baseUrl = new URL(options.baseUrl, location.origin).href;
 options.apiBaseUrl = options.baseUrl;
@@ -194,13 +196,21 @@ function notify({ message, level = "info" } = {}) {
   return { success: true };
 }
 options.notify = async (payload) => notify(payload);
+options.guides = {
+  register: async (guide) => guides.register(guide),
+  unregister: async (id) => guides.unregister(id),
+  onStep: guides.onStep,
+};
 window.addEventListener("localapp:platform_request", (event) => {
   const request = event.detail;
-  if (request?.type !== "localapp:platform_request" || request.capability !== "notify" || typeof request.id !== "string") return;
+  if (request?.type !== "localapp:platform_request" || !["notify", "guides.register", "guides.unregister"].includes(request.capability) || typeof request.id !== "string") return;
   event.preventDefault();
   let response;
   try {
-    response = { ok: true, result: notify(request.payload ?? {}) };
+    const result = request.capability === "guides.register" ? guides.register(request.payload)
+      : request.capability === "guides.unregister" ? guides.unregister(request.payload?.id)
+      : notify(request.payload ?? {});
+    response = { ok: true, result };
   } catch (error) {
     response = { ok: false, error: error.message };
   }
@@ -220,7 +230,7 @@ async function mount() {
     root.textContent = "远程应用加载失败，请刷新后重试。";
   }
 }
-window.addEventListener("pagehide", event => { if (!event.persisted) { disposed = true; if (typeof dispose === "function") dispose(); } });
+window.addEventListener("pagehide", event => { if (!event.persisted) { disposed = true; try { if (typeof dispose === "function") dispose(); } finally { guides.dispose(); } } });
 void mount();
 </script></html>`;
 }

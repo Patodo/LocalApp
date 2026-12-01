@@ -27,3 +27,5 @@ packages/web/next-env.d.ts
 
 # Deploy configs
 .deploy/
+
+/packages/web/public/home/driver-headless.*

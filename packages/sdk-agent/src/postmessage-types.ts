@@ -26,6 +26,8 @@ export type PlatformCapability =
   | "getServerTime"
   | "copyText"
   | "downloadFile"
+  | "guides.register"
+  | "guides.unregister"
   | "notify"
   | "confirm"
   | "openRoute"

@@ -40,12 +40,13 @@ interface NavbarProps {
   aiOpen?: boolean;
   onToggleAI?: () => void;
   bell?: React.ReactNode;
+  guideMenu?: React.ReactNode;
   editSession?: PlatformEditSession | null;
   presenceCount?: number | null;
   presenceSnapshot?: PresenceSnapshot | null;
 }
 
-export function Navbar({ notice, onDismissNotice, onOpenDevelopment, previewControls, pageName, user, favCount, isFavorited, onToggleFavorite, onOpenIssues, openIssueCount, aiMode, aiOpen, onToggleAI, bell, editSession, presenceCount, presenceSnapshot }: NavbarProps) {
+export function Navbar({ notice, onDismissNotice, onOpenDevelopment, previewControls, pageName, user, favCount, isFavorited, onToggleFavorite, onOpenIssues, openIssueCount, aiMode, aiOpen, onToggleAI, bell, guideMenu, editSession, presenceCount, presenceSnapshot }: NavbarProps) {
   const { openLogin } = useAuthModals();
   const initial = user ? (user.displayName || user.name).charAt(0).toUpperCase() : "?";
   const editBusy = editSession?.busy ?? false;
@@ -191,6 +192,7 @@ export function Navbar({ notice, onDismissNotice, onOpenDevelopment, previewCont
       </div>
 
       <div className="flex shrink-0 items-center gap-3" data-testid="localapp-platform-nav-right">
+        {guideMenu}
         <Button
           variant="ghost"
           size="sm"

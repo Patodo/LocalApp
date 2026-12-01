@@ -46,6 +46,29 @@ await platform.notify({ level: "error", message: "删除未完成，请确认网
 
 `message` 为 1–500 字的纯文本，`level` 支持 `info`、`success`、`warning` 和 `error`，默认 `info`。新消息替换当前消息，相同提示不会延长显示时间。错误提示保留 8 秒，其他提示保留 5 秒。点击标题栏提示可以展开、复制全文，展开期间暂停自动消失。调用成功返回 `{ success: true }`。提示只显示在当前页面，不写入通知中心。
 
+### 标题栏使用引导
+
+应用可以登记多个引导主题，用户可以从 LocalApp 标题栏的「使用引导」原位展开或收起应用声明的子目录，选择一条引导后从第一步开始。每条引导可以用 `categoryPath` 声明 0–12 级目录。相同的路径共享目录，省略路径时直接列在顶层。在同一应用页面内，重新打开菜单会保留已展开的目录。启动引导、操作页面和退出引导时，菜单保持打开。引导统一从应用首页开始。在其他页面选择引导时，菜单会提示回到首页。点击「回到首页」后，应用重新登记该引导时会从第一步启动。普通应用使用 SDK 的 `platform.guides`，远程应用也可以使用 `mount` 参数中的 `guides`。
+
+```ts
+const unlisten = platform.guides.onStep(({ guideId, target }) => {
+  if (guideId === "create-todo" && target === "todo-title") openTodoForm();
+});
+await platform.guides.register({
+  id: "create-todo",
+  title: "创建待办",
+  categoryPath: ["操作页面", "待办管理"],
+  steps: [
+    { target: "new-todo", title: "打开表单", description: "从这里新建待办。" },
+    { target: "todo-title", title: "填写名称", description: "输入待办名称，再保存。" },
+  ],
+});
+```
+
+在应用容器内为对应元素添加 `data-localapp-guide="new-todo"` 和 `data-localapp-guide="todo-title"`。每个标记在同一应用内保持唯一。说明使用纯文本。进入步骤时调用 `onStep` 监听器，应用可以先展开菜单或表单，随后平台会等待目标出现。同一应用内跨页面引导时，可以在监听器中用应用路由切换页面，目标页面渲染后由平台定位对应标记。平台不根据 URL 自动筛选引导，也不会在整页刷新后自动恢复进度。目标缺失时，用户可以重试、跳过或退出。
+
+同一 ID 再次登记会更新该主题。应用卸载时调用 `unlisten()`，并用 `platform.guides.unregister("create-todo")` 移除主题。切换应用时平台会清理当前引导。引导遮罩和说明浮层只在应用区域显示，顶部 LocalApp 标题栏保持可操作。
+
 代理将前缀之后的子路径和查询串传给固定上游，支持 HTTP、上传、下载、SSE 和基础 WebSocket 消息。连接期间每 5 秒检查平台会话，断开后可重连。签名有效期用于建立请求，不作为已建立连接的时限。指向登记上游的重定向会改写到应用代理前缀。当前不支持 WebSocket 子协议。浏览器缓存遵从上游缓存指令，并按登录 Cookie 和压缩协商结果分别保存，禁止共享缓存。每次实际到达代理的请求都会重新鉴权；上游应对身份、工作区和任务等动态响应设置 `Cache-Control: no-store`。反向代理需要保留原 Host、关闭流式缓冲并支持 WebSocket Upgrade。请求应保持同源，不传浏览器凭据给上游。
 
 LocalApp 使用浏览器会话及登记中的用户 ID 判断能否访问，管理员也需列在名单中。每个转发请求带 `X-LocalApp-Identity`，格式为 `base64url(JSON).base64url(HMAC-SHA256)`。签名输入是点号前的 ASCII 字符串。JSON 字段是 `iss`（固定 `localapp`）、`aud`（登记 ID）、`sub`（稳定用户 ID）、`username`、`displayName`、`method`、`path`（上游路径和查询串）、`iat`、`exp`（Unix 秒）、`jti`。上游应恒定时间比较签名，检查 issuer、audience、请求方法和路径，并拒绝过期或签发时间不合理的断言。域、变更和角色权限由上游根据 `sub` 决定。

@@ -9,7 +9,7 @@ export type { AgentMessage, AgentTool, AgentEvent } from "./harness-client.js";
 export { createSystemTools, convertUserTool } from "./tools.js";
 export { createPlatformRuntime, platform, isPlatformResponseMessage } from "./platform-runtime.js";
 export type { UseAgentOptions, UseAgentReturn, UserToolDef } from "./types.js";
-export type { PlatformRuntime, PlatformUser, DownloadFileOptions, OpenRouteOptions, ConfirmOptions, NotifyOptions } from "./platform-runtime.js";
+export type { PlatformRuntime, PlatformUser, DownloadFileOptions, OpenRouteOptions, ConfirmOptions, NotifyOptions, AppGuide, GuideStep, GuideStepEvent } from "./platform-runtime.js";
 export type { UseRegisterToolsOptions } from "./use-register-tools.js";
 export type { PlatformEditSession, PlatformEditSessionRegistry, PlatformToolRegistry, NativeToolExecute } from "./native-registry.js";
 export type { PlatformEditSessionInput } from "./use-register-edit-session.js";

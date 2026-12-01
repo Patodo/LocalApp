@@ -1,10 +1,12 @@
 "use client";
 
 import {installPreviewPageContext} from "../development/page-context";
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { useRouter } from "next/navigation";
 import {DevelopmentPreviewBar} from "./development-preview-bar";
 import { parseTitleNotice, type TitleNotice } from "./title-notice";
+import { AppGuideMenu, AppGuideOverlay } from "./app-guide-view";
+import { createGuideController, type GuideView } from "@/public/home/app-guide.mjs";
 import { Navbar, type PlatformEditSession, type PresenceSnapshot } from "./navbar";
 import { IssuesModal } from "./issues-modal";
 import { AppConversationDock } from "../development/app-conversation-dock";
@@ -148,6 +150,14 @@ export function PlatformShell({ userId, name }: { userId: string; name: string }
   const router = useRouter();
   const { openLogin } = useAuthModals();
   const [user, setUser] = useState<UserData | null>(null);
+  const [guideView, setGuideView] = useState<GuideView>({ guides: [] });
+  const guides = useMemo(() => createGuideController({
+    homePath: `/${encodeURIComponent(userId)}/${encodeURIComponent(name)}/`,
+    root: () => document.querySelector("[data-localapp-app-root]:not([hidden])"),
+    loadDriver: async () => (await import("driver.js/headless")).driver,
+    change: setGuideView,
+  }), [userId, name]);
+  useEffect(() => () => guides.clear(), [guides, userId, name]);
   const [notice, setNotice] = useState<TitleNotice | null>(null);
   const dismissNotice = useCallback(() => setNotice(null), []);
   useEffect(() => setNotice(null), [userId, name]);
@@ -631,6 +641,12 @@ export function PlatformShell({ userId, name }: { userId: string; name: string }
           downloadFromShell(message.payload);
           respondToPlatformRequest(message.id, true, { success: true });
           break;
+        case "guides.register":
+          respondToPlatformRequest(message.id, true, guides.register(message.payload));
+          break;
+        case "guides.unregister":
+          respondToPlatformRequest(message.id, true, guides.unregister(payloadObject(message.payload).id));
+          break;
         case "notify": {
           const next = parseTitleNotice(message.payload);
           setNotice((current) => current?.message === next.message && current.level === next.level ? current : next);
@@ -686,7 +702,7 @@ export function PlatformShell({ userId, name }: { userId: string; name: string }
     } catch (e) {
       respondToPlatformRequest(message.id, false, undefined, e instanceof Error ? e.message : String(e));
     }
-  }, [agentConversationEnabled, openLogin, pagePath, respondToPlatformRequest, router, user]);
+  }, [agentConversationEnabled, guides, openLogin, pagePath, respondToPlatformRequest, router, user]);
 
   useEffect(() => {
     function onMessage(event: MessageEvent) {
@@ -747,6 +763,10 @@ export function PlatformShell({ userId, name }: { userId: string; name: string }
     setConfirmDialog(null);
   }, [confirmDialog, respondToPlatformRequest]);
 
+  useEffect(() => {
+    if (showIssues || developmentPreviewUrl || !appOnline) guides.stop();
+  }, [guides, showIssues, developmentPreviewUrl, appOnline]);
+
   if (!ready) return null;
 
   return (
@@ -760,6 +780,7 @@ export function PlatformShell({ userId, name }: { userId: string; name: string }
           previewControls={developmentPreviewUrl && isOwner ? <DevelopmentPreviewBar key={new URL(developmentPreviewUrl,window.location.origin).searchParams.get("previewId") ?? developmentPreviewUrl} url={developmentPreviewUrl} onPreview={setDevelopmentPreviewUrl} onClose={()=>setDevelopmentPreviewUrl(null)}/> : undefined}
           pageName={name}
           notice={notice}
+          guideMenu={<AppGuideMenu view={guideView} controller={guides} />}
           onDismissNotice={dismissNotice}
           onOpenDevelopment={developerConversationEnabled && !meta?.developmentPreview ? () => { aiVisible.current = true; setAiOpen(true); setDeveloperReveal(value => value + 1); } : undefined}
           user={user}
@@ -784,6 +805,7 @@ export function PlatformShell({ userId, name }: { userId: string; name: string }
           }
         />
       </div>
+      {guideView.active && guideView.active.status !== "home-required" && appOnline && !showIssues && !developmentPreviewUrl && <AppGuideOverlay active={guideView.active} controller={guides} />}
       <div className="relative flex-1 overflow-hidden" data-localapp-app-area>
         <div data-localapp-app-background data-testid="app-background" inert={showIssues ? ("true" as unknown as boolean) : undefined} aria-hidden={showIssues ? true : undefined} className="absolute inset-0">
           <div className="h-full overflow-auto" data-localapp-app-container>
