@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { CircleDot, Star, LogIn, Sparkles, Save, Undo2, Redo2, Users, Code2 } from "lucide-react";
 import { TitleNoticeView, type TitleNotice } from "./title-notice";
+import { AppIcon } from "@/components/app-icon";
 import { Button } from "@/components/ui/button";
 import { useAuthModals } from "@/components/auth-modals/auth-provider";
 
@@ -26,6 +27,9 @@ export interface PlatformEditSession {
 
 interface NavbarProps {
   pageName: string;
+  ownerId: string;
+  switcherOpen?: boolean;
+  onToggleSwitcher?: () => void;
   notice?: TitleNotice | null;
   onDismissNotice?: () => void;
   previewControls?: React.ReactNode;
@@ -46,7 +50,7 @@ interface NavbarProps {
   presenceSnapshot?: PresenceSnapshot | null;
 }
 
-export function Navbar({ notice, onDismissNotice, onOpenDevelopment, previewControls, pageName, user, favCount, isFavorited, onToggleFavorite, onOpenIssues, openIssueCount, aiMode, aiOpen, onToggleAI, bell, guideMenu, editSession, presenceCount, presenceSnapshot }: NavbarProps) {
+export function Navbar({ notice, onDismissNotice, onOpenDevelopment, previewControls, pageName, ownerId, switcherOpen, onToggleSwitcher, user, favCount, isFavorited, onToggleFavorite, onOpenIssues, openIssueCount, aiMode, aiOpen, onToggleAI, bell, guideMenu, editSession, presenceCount, presenceSnapshot }: NavbarProps) {
   const { openLogin } = useAuthModals();
   const initial = user ? (user.displayName || user.name).charAt(0).toUpperCase() : "?";
   const editBusy = editSession?.busy ?? false;
@@ -76,7 +80,13 @@ export function Navbar({ notice, onDismissNotice, onOpenDevelopment, previewCont
     <nav className={`flex shrink-0 flex-col bg-card ${previewControls ? "localapp-preview-navbar" : ""}`}>
       <div className="flex select-none items-center justify-between gap-2 px-4 py-2 text-sm">
       <div className="flex min-w-0 items-center gap-2" data-testid="localapp-platform-nav-left">
-        <strong className="max-w-[200px] truncate">{pageName}</strong>
+        {onToggleSwitcher ? <Button data-localapp-switcher-trigger variant="ghost" size="sm"
+          className="h-8 min-w-0 max-w-[220px] gap-2 px-1.5 text-sm font-semibold"
+          aria-controls="localapp-app-switcher" aria-expanded={switcherOpen} onClick={onToggleSwitcher}>
+          <AppIcon owner={ownerId} name={pageName}/><span className="truncate">{pageName}</span>
+        </Button> : <strong className="flex min-w-0 max-w-[220px] items-center gap-2">
+          <AppIcon owner={ownerId} name={pageName}/><span className="truncate">{pageName}</span>
+        </strong>}
         {previewControls}
         {onOpenDevelopment && <Button variant="ghost" size="sm" className="h-7 shrink-0 gap-1.5 px-2" onClick={onOpenDevelopment}><Code2 className="h-4 w-4" />开发应用</Button>}
         <Button

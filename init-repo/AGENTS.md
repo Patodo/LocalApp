@@ -18,6 +18,10 @@ migration 与 backend contract 由 `localapp check` 在安装前验证。运行�
 
 离线 schema 检查数据库固定放在 `tmp/localapp-schema/schema.db`，不要复用运行时数据库。
 
+## 应用图标
+
+为应用设计独有的方形图标，保存为 `public/app-icon.svg`，并确认构建后出现在 `dist/app-icon.svg`。图标应在小尺寸下清晰。LocalApp 会将它显示在首页画布和画布的应用市场。缺少该文件时，平台会使用应用与作者的首字母作为默认图标。
+
 ## 通用 Device Actions
 
 需要在“当前点击按钮的这台电脑”执行本机操作时，使用 SDK 的 `device.run()`。请求只声明完成任务所需的最小权限，例如 `filesystemWrite: [selectedRoot]`；不要把凭据、脚本或目标路径塞进 `localapp://` scheme。激活前向用户展示标题、描述、权限和将要修改的路径。

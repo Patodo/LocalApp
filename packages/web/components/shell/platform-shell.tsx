@@ -7,6 +7,7 @@ import {DevelopmentPreviewBar} from "./development-preview-bar";
 import { parseTitleNotice, type TitleNotice } from "./title-notice";
 import { AppGuideMenu, AppGuideOverlay } from "./app-guide-view";
 import { createGuideController, type GuideView } from "@/public/home/app-guide.mjs";
+import { AppSwitcher } from "./app-switcher";
 import { Navbar, type PlatformEditSession, type PresenceSnapshot } from "./navbar";
 import { IssuesModal } from "./issues-modal";
 import { AppConversationDock } from "../development/app-conversation-dock";
@@ -150,6 +151,12 @@ export function PlatformShell({ userId, name }: { userId: string; name: string }
   const router = useRouter();
   const { openLogin } = useAuthModals();
   const [user, setUser] = useState<UserData | null>(null);
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const closeSwitcher = useCallback(() => {
+    setSwitcherOpen(false);
+    document.querySelector<HTMLElement>("[data-localapp-switcher-trigger]")?.focus();
+  }, []);
+  useEffect(() => { setSwitcherOpen(false); }, [userId, name, user?.id]);
   const [guideView, setGuideView] = useState<GuideView>({ guides: [] });
   const guides = useMemo(() => createGuideController({
     homePath: `/${encodeURIComponent(userId)}/${encodeURIComponent(name)}/`,
@@ -779,6 +786,9 @@ export function PlatformShell({ userId, name }: { userId: string; name: string }
         <Navbar
           previewControls={developmentPreviewUrl && isOwner ? <DevelopmentPreviewBar key={new URL(developmentPreviewUrl,window.location.origin).searchParams.get("previewId") ?? developmentPreviewUrl} url={developmentPreviewUrl} onPreview={setDevelopmentPreviewUrl} onClose={()=>setDevelopmentPreviewUrl(null)}/> : undefined}
           pageName={name}
+          ownerId={userId}
+          switcherOpen={switcherOpen}
+          onToggleSwitcher={user ? () => setSwitcherOpen(open => !open) : undefined}
           notice={notice}
           guideMenu={<AppGuideMenu view={guideView} controller={guides} />}
           onDismissNotice={dismissNotice}
@@ -807,6 +817,7 @@ export function PlatformShell({ userId, name }: { userId: string; name: string }
       </div>
       {guideView.active && guideView.active.status !== "home-required" && appOnline && !showIssues && !developmentPreviewUrl && <AppGuideOverlay active={guideView.active} controller={guides} />}
       <div className="relative flex-1 overflow-hidden" data-localapp-app-area>
+        {user && <AppSwitcher open={switcherOpen && !showIssues} close={closeSwitcher} user={user} />}
         <div data-localapp-app-background data-testid="app-background" inert={showIssues ? ("true" as unknown as boolean) : undefined} aria-hidden={showIssues ? true : undefined} className="absolute inset-0">
           <div className="h-full overflow-auto" data-localapp-app-container>
             {appOffline ? (

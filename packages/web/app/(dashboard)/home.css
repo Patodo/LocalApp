@@ -105,36 +105,22 @@
 @media (min-width:1280px) and (min-height:900px) {
   .home-shell-scroll { overflow:hidden; }
   .home-shell-page { height:100%; padding:32px 40px; }
-  .home-dashboard { height:100%; display:grid; grid-template-rows:72px minmax(200px,1fr) 232px 292px 24px; gap:24px; }
-  .home-launch { height:100%; }
   .home-public { height:100dvh; padding:0 40px 22px; display:grid; grid-template-rows:72px minmax(350px,1fr) 85px 230px 26px; gap:24px; }
   .home-public-hero { padding:0; }
 }
 @media (max-width:1279px) {
-  .home-launch h2 { font-size:28px; }
-  .home-launch { padding:28px; }
-  .home-app-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .home-public { padding:0 24px 24px; }
   .home-public-hero { gap:32px; }
   .home-local-guide { gap:24px; }
 }
 @media (max-width:767px) {
-  .home-dashboard { gap:24px; }
-  .home-dashboard-header { align-items:flex-start; flex-direction:column; gap:15px; }
-  .home-dashboard-header h1 { font-size:26px; }
-  .home-launch { grid-template-columns:1fr; padding:24px; gap:25px; }
-  .home-launch h2 { font-size:27px; }
-  .home-launch-flow { border-left:0; border-top:1px solid #dce5f5; padding:20px 0 0; gap:18px; }
-  .home-app-grid,.home-collections,.home-public-hero,.home-benefits,.home-local-guide { grid-template-columns:1fr; }
-  .home-app-link { padding:18px; }
-  .home-collections { gap:26px; }
-  .home-collection-link small { display:none; }
+  .home-public-hero,.home-benefits,.home-local-guide { grid-template-columns:1fr; }
   .home-public { padding:0 20px 24px; gap:24px; }
   .home-public-hero { gap:32px; padding:22px 0; }
   .home-public h1 { font-size:32px; letter-spacing:-1px; }
   .home-benefits { gap:25px; }
   .home-agent-guide { border-left:0; border-top:1px solid var(--border); padding:22px 0 0; }
-  .home-footer { flex-wrap:wrap; }
+  .home-public .home-footer { flex-wrap:wrap; }
   .home-public-stats { gap:14px; }
   .home-scene-footer { gap:15px; }
 }

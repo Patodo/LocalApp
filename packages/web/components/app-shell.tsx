@@ -64,6 +64,7 @@ const adminNavItems = [
   { href: "/my/pages", label: "应用管理", icon: Globe },
   { href: "/my/orgs", label: "组织管理", icon: Users2 },
   { href: "/my/settings", label: "系统配置", icon: Settings },
+  { href: "/my/system-notices", label: "系统通知", icon: BellRing },
   { href: "/my/system", label: "系统设置", icon: Settings },
   { href: "/my/peers", label: "对端连接", icon: Cable },
 ];
@@ -71,7 +72,7 @@ const adminNavItems = [
 interface PluginFeatures { applications: boolean; development: boolean; synchronization?:boolean;deviceServices?:boolean; }
 const applicationNavigation = new Set([
   "/market", "/my/device-actions", "/my/device-notifications", "/my/apps", "/my/favorites", "/my/recent",
-  "/my/dashboard", "/my/analytics", "/my/pages", "/my/peers", "/my/subscriptions", "/inbox",
+  "/my/dashboard", "/my/analytics", "/my/pages", "/my/system-notices", "/my/peers", "/my/subscriptions", "/inbox",
 ]);
 const developmentNavigation = new Set(["/my/development", "/my/tasks", "/my/studio"]);
 function availableNavigation(href: string, plugins: PluginFeatures | null) {

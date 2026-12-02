@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { UserPicker, type UserPickerAccount } from "@/components/ui/user-picker";
 import { toast } from "sonner";
 
 interface GroupItem {
@@ -13,7 +14,6 @@ interface GroupItem {
   memberCount: number; isCreator: boolean;
 }
 interface GroupMember { id: string; name: string; displayName: string | null; }
-interface UserInfo { id: string; name: string; displayName?: string | null; }
 
 async function fetchJson<T>(url: string, options?: RequestInit): Promise<T> {
   const res = await fetch(url, { ...options, credentials: "include" });
@@ -34,11 +34,8 @@ export default function AdminGroups() {
   const [editing, setEditing] = useState(false);
   const [editName, setEditName] = useState(""); const [editDesc, setEditDesc] = useState("");
   const [saving, setSaving] = useState(false);
-  const [addingMember, setAddingMember] = useState(false);
   const [removeConfirmId, setRemoveConfirmId] = useState<string | null>(null);
-  const [userResults, setUserResults] = useState<UserInfo[]>([]);
-  const [userSearch, setUserSearch] = useState("");
-  const [showUserPicker, setShowUserPicker] = useState(false);
+  const [users, setUsers] = useState<UserPickerAccount[] | null>(null);
 
   const loadGroups = useCallback(() => {
     setLoading(true);
@@ -68,14 +65,16 @@ export default function AdminGroups() {
     }
   }, [selectedId, groups, loadMembers]);
 
-  useEffect(() => {
-    if (!showUserPicker) return;
-    fetchJson<{ success: boolean; data: UserInfo[] }>("/api/admin/users?page=1&limit=50")
-      .then((res) => {
-        const q = userSearch.trim().toLowerCase();
-        setUserResults(q ? res.data.filter((u) => u.id.toLowerCase().includes(q) || u.name.toLowerCase().includes(q)) : res.data);
-      }).catch(() => setUserResults([]));
-  }, [showUserPicker, userSearch]);
+  const loadUsers = async () => {
+    setUsers(null);
+    try {
+      const result = await fetchJson<{ data: UserPickerAccount[] }>("/api/users");
+      setUsers(result.data);
+    } catch {
+      setUsers([]);
+      toast.error("加载用户列表失败");
+    }
+  };
 
   const handleCreate = async () => {
     if (!newName.trim()) return; setCreating(true);
@@ -103,18 +102,17 @@ export default function AdminGroups() {
     finally { setSaving(false); }
   };
 
-  const handleAddMember = async (userId: string) => {
-    if (!selectedId) return; setAddingMember(true);
+  const handleAddMember = async (userIds: string[]) => {
+    if (!selectedId) return false;
     try {
       const r = await fetchJson<{ success: boolean; data: GroupMember[] }>(`/api/admin/groups/${selectedId}/members`, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ userIds: [userId] }),
+        body: JSON.stringify({ userIds }),
       });
       setMembers(r.data);
       setGroups((prev) => prev.map((g) => g.id === selectedId ? { ...g, memberCount: r.data.length } : g));
-      setShowUserPicker(false); setUserSearch("");
-    } catch (e) { toast.error((e as Error).message); }
-    finally { setAddingMember(false); }
+      return true;
+    } catch (e) { toast.error((e as Error).message); return false; }
   };
 
   const handleRemoveMember = async (userId: string) => {
@@ -193,7 +191,8 @@ export default function AdminGroups() {
                 <div>
                   <div className="flex items-center justify-between mb-2">
                     <h3 className="text-sm font-medium">成员（{members.length}）</h3>
-                    <Button size="sm" variant="ghost" className="text-primary" onClick={() => setShowUserPicker(true)}>添加成员</Button>
+                    <UserPicker key={selectedId} label="添加成员" disabled={membersLoading} onOpen={() => void loadUsers()} onConfirm={handleAddMember}
+                      users={users?.filter(user => !members.some(member => member.id === user.id)) ?? null} />
                   </div>
                   {membersLoading ? <p className="text-sm text-muted-foreground">加载中...</p> : (
                     <div className="space-y-1">
@@ -216,23 +215,6 @@ export default function AdminGroups() {
                     </div>
                   )}
                 </div>
-                {showUserPicker && (
-                  <div className="rounded-lg border p-3 bg-muted/30">
-                    <div className="flex items-center justify-between mb-2">
-                      <span className="text-xs font-medium text-muted-foreground">选择要添加的用户</span>
-                      <Button size="sm" variant="ghost" onClick={() => { setShowUserPicker(false); setUserSearch(""); }}>关闭</Button>
-                    </div>
-                    <Input value={userSearch} onChange={(e) => setUserSearch(e.target.value)} placeholder="搜索用户..." className="mb-2" />
-                    <div className="max-h-40 space-y-1 overflow-y-auto">
-                      {userResults.filter((u) => !members.some((m) => m.id === u.id)).map((u) => (
-                        <div key={u.id} className="flex items-center justify-between rounded px-2 py-1 text-sm">
-                          <span>{u.name}<span className="text-muted-foreground text-xs ml-1">{u.id}</span></span>
-                          <Button size="sm" variant="ghost" className="text-primary" onClick={() => handleAddMember(u.id)} disabled={addingMember}>添加</Button>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
               </CardContent>
             </Card>
           )}

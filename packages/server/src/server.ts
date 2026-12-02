@@ -395,6 +395,11 @@ async function registerServerPluginsAndRoutes(
     const { registerRemoteApps } = await import("./routes/remote-apps.js");
     await registerRemoteApps(app, options.remoteAppsFile, postgresAuth);
   }
+  if (hasPlatform) {
+    await app.register((await import("./routes/home-canvas.js")).homeCanvasRoutes);
+    await (await import("./routes/system-notices.js")).registerSystemNotices(app, authenticateAdministrator);
+    await app.register((await import("./routes/app-icons.js")).appIconRoutes);
+  }
   app.get("/health", async () => ({ status: "ok" }));
   app.get("/api/system/plugins", async () => ({
     success: true,
@@ -404,6 +409,11 @@ async function registerServerPluginsAndRoutes(
 
   const webRoot = options.webRoot ?? path.resolve(__dirname, "../../web/out");
   await pluginContext.localappMultiuser.registerWebAssets(app, webRoot);
+  if (hasPlatform) app.get("/app-switcher", async (request, reply) => {
+    if (!request.visitorId) return reply.code(401).send();
+    const html = await readFile(path.join(webRoot, "app-switcher.html"), "utf8");
+    return reply.header("Cache-Control", "no-store").header("X-Frame-Options", "SAMEORIGIN").type("text/html").send(html);
+  });
 
   pluginContext.localappMultiuser.registerHttp(app, {
     authentication: createAuthenticationHost(app, postgresAuth),

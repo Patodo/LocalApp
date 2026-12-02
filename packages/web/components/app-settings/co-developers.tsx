@@ -2,9 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { ChoiceSelect } from "@/components/ui/choice-select";
-
-type Account = { id: string; name: string; displayName?: string | null };
+import { UserPicker, type UserPickerAccount } from "@/components/ui/user-picker";
 
 async function read<T>(url: string, method = "GET"): Promise<T> {
   const response = await fetch(url, { method, credentials: "include" });
@@ -15,7 +13,7 @@ async function read<T>(url: string, method = "GET"): Promise<T> {
 
 export function CoDevelopers({ appName, owner }: { appName: string; owner: string }) {
   const endpoint = `/api/me/apps/${encodeURIComponent(appName)}/co-developers`;
-  const [users, setUsers] = useState<Account[]>([]);
+  const [users, setUsers] = useState<UserPickerAccount[]>([]);
   const [members, setMembers] = useState<string[] | null>(null);
   const [selected, setSelected] = useState("");
   const [busy, setBusy] = useState(false);
@@ -23,7 +21,7 @@ export function CoDevelopers({ appName, owner }: { appName: string; owner: strin
 
   useEffect(() => {
     let active = true;
-    Promise.all([read<Account[]>("/api/users"), read<string[]>(endpoint)])
+    Promise.all([read<UserPickerAccount[]>("/api/users"), read<string[]>(endpoint)])
       .then(([accounts, ids]) => { if (active) { setUsers(accounts); setMembers(ids); } })
       .catch(cause => { if (active) setError(cause.message); });
     return () => { active = false; };
@@ -57,9 +55,7 @@ export function CoDevelopers({ appName, owner }: { appName: string; owner: strin
       </li>;
     })}</ul>}
     {!!members && candidates.length > 0 && <div className="flex flex-wrap items-center gap-2">
-      <ChoiceSelect label="选择共同开发者" value={selected} onValueChange={setSelected} options={candidates.map(user => ({
-        value: user.id, label: user.displayName ? `${user.displayName}（${user.name}）` : user.name,
-      }))} />
+      <UserPicker label="选择共同开发者" value={selected} onValueChange={setSelected} users={candidates} disabled={busy} />
       <Button disabled={!selected || busy} onClick={() => void update(selected, "PUT")}>添加共同开发者</Button>
     </div>}
   </section>;

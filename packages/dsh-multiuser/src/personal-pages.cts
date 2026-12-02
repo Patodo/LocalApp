@@ -16,7 +16,7 @@ function serveNextHtml(webOutDir: string, page: string) {
   };
 }
 
-const ADMIN_PAGES = new Set(["dashboard", "analytics", "users", "pages", "orgs", "settings", "system", "peers"]);
+const ADMIN_PAGES = new Set(["dashboard", "analytics", "users", "pages", "orgs", "settings", "system", "system-notices", "peers"]);
 
 type CanonicalMyPage = { page: string; exportedPath: string; flight: boolean };
 

@@ -26,7 +26,7 @@ type Backup = {
   createdAt: string;
   size: number;
   source: string;
-  format: "zip" | "legacy-db";
+  format: "zip" | "legacy-db" | "postgresql";
   fileCount: number;
   fileSize: number;
   reason?: string;
@@ -35,9 +35,11 @@ type DataState = {
   database: { exists: boolean; size: number };
   files: { count: number; size: number };
   backups: Backup[];
+  postgresRestoreAvailable?: boolean;
 };
 import { CoDevelopers } from "./co-developers";
 import { AppAgentSettings } from "./agent-settings";
+import { AppIconSettings } from "./app-icon-settings";
 
 type Tab = "developers" | "agent" | "info" | "general" | "access" | "database" | "notify" | "data" | "manage";
 
@@ -198,6 +200,7 @@ export function AppSettingsPage({ name }: { name: string }) {
     {tab === "developers" && <CoDevelopers key={name} appName={name} owner={settings.app.userId} />}
     {tab === "agent" && <AppAgentSettings appId={`${settings.app.userId}/${settings.app.name}`} />}
     {tab === "info" && <section className="space-y-5">
+      <AppIconSettings key={name} owner={settings.app.userId} name={settings.app.name}/>
       <dl className="grid gap-x-8 gap-y-4 sm:grid-cols-2"><Info label="应用名称" value={settings.app.name}/><Info label="所有者" value={settings.app.userId}/><Info label="创建时间" value={new Date(settings.app.createdAt).toLocaleString()}/><Info label="更新时间" value={new Date(settings.app.updatedAt).toLocaleString()}/><Info label="当前版本" value={`v${settings.app.currentVersion}`}/><Info label="版本数量" value={String(settings.app.versionCount)}/></dl>
       <div><h2 className="mb-2 text-sm font-semibold">版本历史</h2><div className="divide-y border-y">{settings.app.versions.slice().reverse().map((version) => <div key={version.version} className="flex flex-wrap justify-between gap-2 py-3 text-sm"><span className="font-medium">v{version.version}</span><span className="text-muted-foreground">{new Date(version.createdAt).toLocaleString()} · {version.fileCount} 个文件 · {formatSize(version.totalSize)}</span></div>)}</div></div>
     </section>}
@@ -255,7 +258,7 @@ export function AppSettingsPage({ name }: { name: string }) {
         <div className="divide-y border-y">
           {data?.backups.length ? data.backups.map((backup) => <div key={backup.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
             <div>
-              <div className="flex flex-wrap items-center gap-2 text-sm font-medium"><span>{backup.name}</span><span className="text-xs font-normal text-muted-foreground">{backup.format === "zip" ? "完整数据包" : "旧格式，仅数据库"}</span></div>
+              <div className="flex flex-wrap items-center gap-2 text-sm font-medium"><span>{backup.name}</span><span className="text-xs font-normal text-muted-foreground">{backup.format === "zip" ? "完整数据包" : backup.format === "postgresql" ? "PostgreSQL 数据库" : "旧格式，仅数据库"}</span></div>
               <div className="text-xs text-muted-foreground">
                 {new Date(backup.createdAt).toLocaleString()} · {formatSize(backup.size)} · {backup.source === "manual" ? "手动" : "自动"}
                 {backup.format === "zip" ? ` · ${backup.fileCount} 个文件` : ""}
@@ -263,7 +266,9 @@ export function AppSettingsPage({ name }: { name: string }) {
             </div>
             <div className="flex gap-1">
               <Button asChild variant="ghost" size="icon"><a href={`${base}/data/backups/${backup.id}/download`} download title="下载备份"><Download /></a></Button>
-              <Button variant="ghost" size="icon" title="恢复备份" disabled={busy} onClick={() => confirmName() && dataAction(() => json(`${base}/data/backups/${backup.id}/restore`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ confirmName: name }) }), "备份已恢复")}><RotateCcw /></Button>
+              <Button variant="ghost" size="icon" title={backup.format === "postgresql" && !data.postgresRestoreAvailable ? "应用内恢复暂不可用" :
+                backup.format === "postgresql" && settings.app.lifecycleStatus !== "offline" ? "请先下线应用" : "恢复备份"}
+                disabled={busy || (backup.format === "postgresql" && (!data.postgresRestoreAvailable || settings.app.lifecycleStatus !== "offline"))} onClick={() => confirmName() && dataAction(() => json(`${base}/data/backups/${backup.id}/restore`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ confirmName: name }) }), "备份已恢复")}><RotateCcw /></Button>
               <Button variant="ghost" size="icon" title="删除备份" disabled={busy} onClick={() => window.confirm("确定删除此备份？") && dataAction(() => json(`${base}/data/backups/${backup.id}`, { method: "DELETE" }), "备份已删除")}><Trash2 /></Button>
             </div>
           </div>) : <p className="py-5 text-sm text-muted-foreground">暂无备份</p>}

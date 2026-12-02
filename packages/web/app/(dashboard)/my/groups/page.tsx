@@ -6,12 +6,12 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Card, CardContent } from "@/components/ui/card";
+import { UserPicker, type UserPickerAccount } from "@/components/ui/user-picker";
 import { toast } from "sonner";
 
 interface GroupInfo { id: string; name: string; description: string | null; system: boolean; isCreator: boolean; memberCount: number; createdAt: string; }
 interface MemberInfo { id: string; name: string; displayName: string | null; }
 interface GroupDetail extends GroupInfo { creatorId: string; members: MemberInfo[]; }
-interface UserInfo { id: string; name: string; displayName?: string | null; }
 
 async function fetchJson<T>(url: string, options?: RequestInit): Promise<T> {
   const res = await fetch(url, { ...options, credentials: "include" });
@@ -32,9 +32,7 @@ export default function ProfileGroups() {
   const [showEdit, setShowEdit] = useState(false);
   const [editName, setEditName] = useState(""); const [editDesc, setEditDesc] = useState("");
 
-  const [showAddMembers, setShowAddMembers] = useState(false);
-  const [allUsers, setAllUsers] = useState<UserInfo[]>([]);
-  const [selectedUserIds, setSelectedUserIds] = useState<Set<string>>(new Set());
+  const [allUsers, setAllUsers] = useState<UserPickerAccount[] | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [confirmRemoveMember, setConfirmRemoveMember] = useState<{ groupId: string; userId: string; userName: string } | null>(null);
 
@@ -97,28 +95,26 @@ export default function ProfileGroups() {
   };
 
   const openAddMembers = async () => {
-    if (!detail) return;
+    setAllUsers(null);
     try {
-      const r = await fetchJson<{ success: boolean; data: UserInfo[] }>("/api/users");
+      const r = await fetchJson<{ success: boolean; data: UserPickerAccount[] }>("/api/users");
       setAllUsers(r.data);
-      setSelectedUserIds(new Set());
-      setShowAddMembers(true);
-    } catch { toast.error("加载用户列表失败"); }
+    } catch { setAllUsers([]); toast.error("加载用户列表失败"); }
   };
 
-  const handleAddMembers = async () => {
-    if (!detail || selectedUserIds.size === 0) return;
+  const handleAddMembers = async (userIds: string[]) => {
+    if (!detail || !userIds.length) return false;
     try {
       await fetchJson(`/api/groups/${detail.id}/members`, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ userIds: Array.from(selectedUserIds) }),
+        body: JSON.stringify({ userIds }),
       });
-      setShowAddMembers(false);
       const updated = await fetchJson<{ success: boolean; data: GroupDetail }>(`/api/groups/${detail.id}`);
       setDetail(updated.data);
       setGroups((prev) => prev.map((g) => g.id === updated.data.id ? { ...g, memberCount: updated.data.memberCount } : g));
       toast.success("成员已添加");
-    } catch (e) { toast.error((e as Error).message); }
+      return true;
+    } catch (e) { toast.error((e as Error).message); return false; }
   };
 
   const handleRemoveMember = async (groupId: string, userId: string) => {
@@ -175,7 +171,8 @@ export default function ProfileGroups() {
                       {detail.isCreator && !detail.system && (
                         <div className="flex gap-2">
                           <Button size="sm" variant="outline" onClick={() => { setEditName(detail.name); setEditDesc(detail.description || ""); setShowEdit(true); }}>编辑</Button>
-                          <Button size="sm" variant="outline" onClick={openAddMembers}>添加成员</Button>
+                          <UserPicker key={detail.id} label="添加成员" multiple onOpen={() => void openAddMembers()} onConfirm={handleAddMembers}
+                            users={allUsers?.filter(user => !detail.members.some(member => member.id === user.id)) ?? null} />
                           <Button size="sm" variant="ghost" className="text-destructive" onClick={() => setConfirmDelete(detail.id)}>删除</Button>
                         </div>
                       )}
@@ -218,21 +215,6 @@ export default function ProfileGroups() {
           <div className="space-y-1"><Label>名称</Label><Input value={editName} onChange={(e) => setEditName(e.target.value)} autoFocus /></div>
           <div className="space-y-1"><Label>描述</Label><Textarea value={editDesc} onChange={(e) => setEditDesc(e.target.value)} rows={3} /></div>
           <div className="flex justify-end gap-2"><Button variant="ghost" onClick={() => setShowEdit(false)}>取消</Button><Button onClick={handleEdit} disabled={!editName.trim()}>保存</Button></div>
-        </div>
-      </Dialog>}
-      {/* Dialog: Add Members */}
-      {showAddMembers && detail && <Dialog title="添加成员" onClose={() => setShowAddMembers(false)}>
-        <div className="space-y-4">
-          <div className="max-h-64 space-y-2 overflow-y-auto">
-            {allUsers.filter((u) => !detail.members.some((m) => m.id === u.id)).map((user) => (
-              <label key={user.id} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-sm hover:bg-muted">
-                <input type="checkbox" checked={selectedUserIds.has(user.id)} onChange={() => setSelectedUserIds((prev) => { const n = new Set(prev); if (n.has(user.id)) n.delete(user.id); else n.add(user.id); return n; })} />
-                <span>{user.displayName || user.name}</span>
-                {user.displayName && <span className="text-xs text-muted-foreground">@{user.name}</span>}
-              </label>
-            ))}
-          </div>
-          <div className="flex justify-end gap-2"><Button variant="ghost" onClick={() => setShowAddMembers(false)}>取消</Button><Button onClick={handleAddMembers} disabled={selectedUserIds.size === 0}>添加（{selectedUserIds.size}）</Button></div>
         </div>
       </Dialog>}
       {/* Dialog: Confirm Delete */}

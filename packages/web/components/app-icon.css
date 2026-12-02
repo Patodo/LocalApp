@@ -1,0 +1,19 @@
+.home-app-monogram {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 1px;
+  width: 30px;
+  height: 26px;
+  border-radius: 6px;
+  background: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+}
+.home-app-monogram > span:first-child { color: #425fb9; }
+.home-app-monogram > span:nth-child(2) { color: #a33b70; }
+.dark .home-app-monogram > span:first-child { color: #9eb5ff; }
+.dark .home-app-monogram > span:nth-child(2) { color: #ffa5d0; }
+.home-app-monogram > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: var(--muted); }
