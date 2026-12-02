@@ -97,6 +97,6 @@ export function AppConversationDock({ application, isOwner, agent, onSend, revea
       }} />) };
   if(!ui?.enabled || (!canDevelop && !userConversationEnabled)) return null;
   return canDevelop
-    ? <Suspense fallback={<p role="status">正在打开开发工作区…</p>}><DevelopmentPage application={application} dock={dock} /></Suspense>
+    ? <Suspense fallback={null}><DevelopmentPage application={application} dock={dock} /></Suspense>
     : <AppDevelopmentDock {...conversation} {...dock} application={application} />;
 }
