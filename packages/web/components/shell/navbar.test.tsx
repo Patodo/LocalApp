@@ -13,6 +13,7 @@ describe("Navbar edit session controls", () => {
     render(
       React.createElement(Navbar, {
         pageName: "Research Pipeline",
+        ownerId: "alice",
         user: { id: "u1", name: "alice" },
         favCount: 2,
         isFavorited: false,
@@ -38,6 +39,7 @@ describe("Navbar edit session controls", () => {
     render(
       React.createElement(Navbar, {
         pageName: "Research Pipeline",
+        ownerId: "alice",
         user: null,
         favCount: 0,
         isFavorited: false,
@@ -55,6 +57,7 @@ describe("Navbar edit session controls", () => {
     render(
       React.createElement(Navbar, {
         pageName: "Research Pipeline",
+        ownerId: "alice",
         user: { id: "u1", name: "alice" },
         favCount: 2,
         isFavorited: false,
@@ -87,6 +90,7 @@ describe("Navbar edit session controls", () => {
     render(
       React.createElement(Navbar, {
         pageName: "Research Pipeline",
+        ownerId: "alice",
         user: { id: "u1", name: "alice" },
         favCount: 2,
         isFavorited: false,
@@ -108,6 +112,7 @@ describe("Navbar edit session controls", () => {
     render(
       React.createElement(Navbar, {
         pageName: "Research Pipeline",
+        ownerId: "alice",
         user: { id: "u1", name: "alice" },
         favCount: 0,
         isFavorited: false,
