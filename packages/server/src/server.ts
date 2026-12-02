@@ -409,6 +409,24 @@ async function registerServerPluginsAndRoutes(
 
   const webRoot = options.webRoot ?? path.resolve(__dirname, "../../web/out");
   await pluginContext.localappMultiuser.registerWebAssets(app, webRoot);
+  if (pluginContext.get("localappDeviceServices")) {
+    for (const [route, file, contentType] of [
+      ["/inbox", "inbox.html", "text/html"],
+      ["/inbox.txt", "inbox.txt", "text/x-component"],
+    ]) {
+      app.get(route, async (request, reply) => {
+        reply.header("Cache-Control", "private, no-store");
+        if (!request.visitorId) return reply.redirect("/");
+        try {
+          const content = await readFile(path.join(webRoot, file));
+          return reply.type(contentType).send(content);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") return reply.code(404).send();
+          throw error;
+        }
+      });
+    }
+  }
   if (hasPlatform) app.get("/app-switcher", async (request, reply) => {
     if (!request.visitorId) return reply.code(401).send();
     const html = await readFile(path.join(webRoot, "app-switcher.html"), "utf8");

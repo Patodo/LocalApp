@@ -595,7 +595,7 @@ export function IssuesModal({ pagePath, pageName, user, onClose, onIssuesChanged
       const issueFilterShortcutLabels: Record<string, string> = { u: "按创建者筛选", l: "按标签筛选", m: "按里程碑筛选", a: "按负责人筛选" };
       const issueFilterLabel = issueFilterShortcutLabels[event.key.toLowerCase()];
       if (issueFilterLabel && view.kind === "list" && !editable && !nestedDialog && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && dialogRef.current) {
-        const filter = dialogRef.current.querySelector<HTMLSelectElement>(`select[aria-label="${issueFilterLabel}"]`);
+        const filter = dialogRef.current.querySelector<HTMLElement>(`[aria-keyshortcuts][aria-label="${issueFilterLabel}"]`);
         if (filter) {
           event.preventDefault();
           const container = filter.closest<HTMLElement>("#localapp-issue-advanced-filters");

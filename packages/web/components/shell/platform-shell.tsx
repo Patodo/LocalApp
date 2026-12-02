@@ -15,7 +15,7 @@ import { NotificationBell } from "./notification-bell";
 import { usePlatformAgent, registerAgentToolCatalog } from "./platform-agent";
 import { useAuthModals } from "@/components/auth-modals/auth-provider";
 import { Button } from "@/components/ui/button";
-import { CircleAlert, CircleOff, RefreshCw, Settings } from "lucide-react";
+import { ChevronUp, CircleAlert, CircleOff, RefreshCw, Settings } from "lucide-react";
 import { rewriteNativeAppCssUrls, scopeNativeAppCss } from "./app-css-scope";
 import { resolveNativeAppResourceBase, resolveNativeAppUrl } from "./app-resource-base";
 import { readIssueDeepLinkId, readIssueDeepLinkNumber, readIssuesWorkspaceOpen, updateIssueDeepLinkUrl, updateIssueNumberDeepLinkUrl, updateIssuesWorkspaceUrl } from "./issue-deep-link";
@@ -151,6 +151,7 @@ export function PlatformShell({ userId, name }: { userId: string; name: string }
   const router = useRouter();
   const { openLogin } = useAuthModals();
   const [user, setUser] = useState<UserData | null>(null);
+  const [titlebarCollapsed, setTitlebarCollapsed] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const closeSwitcher = useCallback(() => {
     setSwitcherOpen(false);
@@ -775,6 +776,7 @@ export function PlatformShell({ userId, name }: { userId: string; name: string }
   }, [guides, showIssues, developmentPreviewUrl, appOnline]);
 
   if (!ready) return null;
+  const embeddedPreview = !!meta?.developmentPreview && window.self !== window.top;
 
   return (
     <div
@@ -782,7 +784,10 @@ export function PlatformShell({ userId, name }: { userId: string; name: string }
       data-localapp-native-shell
       data-localapp-app-resource-base={nativeAppResourceBase}
     >
-      <div hidden={!!meta?.developmentPreview && window.self !== window.top} data-localapp-shell-nav-background data-testid="shell-nav-background" inert={showIssues ? ("true" as unknown as boolean) : undefined} aria-hidden={showIssues ? true : undefined} className="shrink-0">
+      <div className="localapp-titlebar-shell shrink-0" data-collapsed={titlebarCollapsed}>
+      <div className="localapp-titlebar-track" hidden={embeddedPreview}>
+      <div className="localapp-titlebar-row">
+      <div id="localapp-app-titlebar" data-localapp-shell-nav-background data-testid="shell-nav-background" inert={showIssues || titlebarCollapsed ? ("true" as unknown as boolean) : undefined} aria-hidden={showIssues ? true : undefined} className="shrink-0">
         <Navbar
           previewControls={developmentPreviewUrl && isOwner ? <DevelopmentPreviewBar key={new URL(developmentPreviewUrl,window.location.origin).searchParams.get("previewId") ?? developmentPreviewUrl} url={developmentPreviewUrl} onPreview={setDevelopmentPreviewUrl} onClose={()=>setDevelopmentPreviewUrl(null)}/> : undefined}
           pageName={name}
@@ -814,6 +819,22 @@ export function PlatformShell({ userId, name }: { userId: string; name: string }
             />
           }
         />
+      </div>
+      </div>
+      </div>
+      {!embeddedPreview && !showIssues && <Button
+        type="button" variant="outline" size="icon"
+        className="localapp-titlebar-toggle"
+        aria-label={titlebarCollapsed ? "展开应用顶栏" : "收起应用顶栏"}
+        aria-expanded={!titlebarCollapsed} aria-controls="localapp-app-titlebar"
+        onClick={() => {
+          if (!titlebarCollapsed) {
+            setSwitcherOpen(false);
+            guides.stop();
+          }
+          setTitlebarCollapsed(value => !value);
+        }}
+      ><ChevronUp aria-hidden="true"/></Button>}
       </div>
       {guideView.active && guideView.active.status !== "home-required" && appOnline && !showIssues && !developmentPreviewUrl && <AppGuideOverlay active={guideView.active} controller={guides} />}
       <div className="relative flex-1 overflow-hidden" data-localapp-app-area>

@@ -33,7 +33,8 @@ export function installCompactConversation(ctx: Context): void {
     <style>{`
       [data-localapp-conversation] [data-conversation-content] { min-height:0; }
       [data-localapp-conversation] [data-conversation-scroll] { min-height:0; overscroll-behavior:contain; }
-      .localapp-conversation-views button { border:0; border-radius:6px; padding:6px 12px; font:inherit; font-size:13px; cursor:pointer; color:inherit; background:transparent; }
+      [data-localapp-conversation] [data-trajectory-scroll] table { font-size:11px; }
+      .localapp-conversation-views button { border:0; border-radius:6px; padding:6px 12px; font:inherit; font-size:12px; cursor:pointer; color:inherit; background:transparent; }
       .localapp-conversation-views button:hover { background:var(--dsw-alias-background-secondary, #f5f5f5); }
       .localapp-conversation-views button[aria-pressed="true"] { background:var(--dsw-alias-background-secondary, #f0f0f0); font-weight:600; }
       .localapp-conversation-views button:focus-visible { outline:2px solid currentColor; outline-offset:2px; }

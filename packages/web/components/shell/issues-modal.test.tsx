@@ -1230,7 +1230,7 @@ describe("IssuesModal", () => {
     fireEvent.click(filterToggle);
     expect(filterToggle).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByTestId("issue-advanced-filters")).toHaveClass("grid", "sm:contents");
-    expect(screen.getAllByRole("combobox")).toHaveLength(7);
+    expect(screen.getAllByRole("combobox")).toHaveLength(5);
     expect(screen.getByRole("combobox", { name: "按里程碑筛选" })).toBeInTheDocument();
     expect(screen.queryByRole("combobox", { name: "" })).toBeNull();
     expect(screen.getByRole("searchbox", { name: "搜索 Issue" })).toHaveClass("h-11", "sm:h-8");
@@ -1239,14 +1239,8 @@ describe("IssuesModal", () => {
     expect(screen.getByTestId("issue-toolbar")).toHaveClass("[&_label:focus-within]:ring-2", "[&_label:focus-within]:ring-ring");
     expect(screen.getByRole("combobox", { name: "按标签筛选" })).toHaveClass("h-full", "cursor-pointer");
     expect(screen.getByRole("combobox", { name: "按标签筛选" })).toHaveTextContent("无标签");
-    expect(screen.getByRole("combobox", { name: "按创建者筛选" })).toBeInTheDocument();
-    expect(screen.getByRole("combobox", { name: "按创建者筛选" })).toHaveClass("h-full", "cursor-pointer");
-    expect(screen.getByRole("combobox", { name: "按创建者筛选" })).toHaveTextContent("全部创建者");
-    expect(screen.getByRole("combobox", { name: "按创建者筛选" })).toHaveTextContent("Alice");
-    expect(screen.getByRole("combobox", { name: "按负责人筛选" })).toBeInTheDocument();
-    expect(screen.getByRole("combobox", { name: "按负责人筛选" })).toHaveClass("h-full", "cursor-pointer");
-    expect(screen.getByRole("combobox", { name: "按负责人筛选" })).toHaveTextContent("未分配");
-    expect(screen.getByRole("combobox", { name: "按负责人筛选" })).toHaveTextContent("Alice");
+    expect(screen.getByRole("button", { name: "按创建者筛选" })).toHaveTextContent("全部创建者");
+    expect(screen.getByRole("button", { name: "按负责人筛选" })).toHaveTextContent("全部负责人");
     expect(screen.getByRole("combobox", { name: "排序 Issue" })).toBeInTheDocument();
     expect(screen.getByRole("combobox", { name: "排序 Issue" })).toHaveClass("h-full", "cursor-pointer");
     expect(screen.getByText("26 个结果")).toBeInTheDocument();
@@ -1285,11 +1279,15 @@ describe("IssuesModal", () => {
 
     fireEvent.change(screen.getByRole("combobox", { name: "按标签筛选" }), { target: { value: "none" } });
     await waitFor(() => expect(String(fetchMock.mock.calls.at(-1)?.[0])).toContain("label=none"));
-    fireEvent.change(screen.getByRole("combobox", { name: "按创建者筛选" }), { target: { value: "alice" } });
+    fireEvent.click(screen.getByRole("button", { name: "按创建者筛选" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "搜索用户" }), { target: { value: "ali" } });
+    fireEvent.click(within(screen.getByRole("dialog", { name: "按创建者筛选" })).getByRole("button", { name: /^Alice/ }));
     await waitFor(() => expect(String(fetchMock.mock.calls.at(-1)?.[0])).toContain("author=alice"));
-    fireEvent.change(screen.getByRole("combobox", { name: "按负责人筛选" }), { target: { value: "none" } });
+    fireEvent.click(screen.getByRole("button", { name: "按负责人筛选" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "按负责人筛选" })).getByRole("button", { name: /^未分配/ }));
     await waitFor(() => expect(String(fetchMock.mock.calls.at(-1)?.[0])).toContain("assignee=none"));
-    fireEvent.change(screen.getByRole("combobox", { name: "按负责人筛选" }), { target: { value: "alice" } });
+    fireEvent.click(screen.getByRole("button", { name: "按负责人筛选" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "按负责人筛选" })).getByRole("button", { name: /^Alice/ }));
     await waitFor(() => expect(String(fetchMock.mock.calls.at(-1)?.[0])).toContain("assignee=alice"));
     fireEvent.click(screen.getByRole("button", { name: "分配给我的" }));
     await waitFor(() => expect(String(fetchMock.mock.calls.at(-1)?.[0])).toContain("assignee=alice"));
@@ -1352,8 +1350,8 @@ describe("IssuesModal", () => {
     expect(await screen.findByRole("searchbox", { name: "搜索 Issue" })).toHaveValue("upload");
     expect(screen.getByRole("button", { name: "已关闭 16" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("combobox", { name: "按类型筛选" })).toHaveValue("bug");
-    expect(screen.getByRole("combobox", { name: "按创建者筛选" })).toHaveValue("bob");
-    expect(screen.getByRole("combobox", { name: "按负责人筛选" })).toHaveValue("alice");
+    expect(screen.getByRole("button", { name: "按创建者筛选" })).toHaveTextContent(/bob/i);
+    expect(screen.getByRole("button", { name: "按负责人筛选" })).toHaveTextContent(/alice/i);
     expect(screen.getByRole("combobox", { name: "排序 Issue" })).toHaveValue("created:asc");
     const filterToggle = screen.getByRole("button", { name: "筛选，已启用 4 项" });
     expect(filterToggle).toHaveAttribute("aria-expanded", "true");
@@ -2743,7 +2741,7 @@ describe("IssuesModal", () => {
     for (const [key, label, ariaShortcut] of shortcuts) {
       create.focus();
       fireEvent.keyDown(document, { key });
-      const filter = screen.getByRole("combobox", { name: label });
+      const filter = screen.getByRole(key === "u" || key === "a" ? "button" : "combobox", { name: label });
       await waitFor(() => expect(filter).toHaveFocus());
       expect(filter).toHaveAttribute("aria-keyshortcuts", ariaShortcut);
     }

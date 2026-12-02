@@ -5,6 +5,9 @@
   left: 50%;
   transform: translateX(-50%);
   width: min(780px, calc(100% - 32px));
+  max-height: calc(100% - 32px);
+  display: flex;
+  flex-direction: column;
   border: 1px solid #e7e7e7;
   border-radius: 26px;
   background: var(--background, #fff);
@@ -45,6 +48,7 @@
   cursor: default;
 }
 .development-dock-header {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -73,6 +77,7 @@
   flex-shrink: 0;
 }
 .development-dock-tools {
+  flex-shrink: 0;
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
@@ -80,8 +85,14 @@
   font-size: 12px;
   color: var(--muted-foreground, #737373);
 }
+.development-dock-body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
 .development-dock-transcript {
   height: min(54vh, 540px);
+  min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 14px 28px 24px;
@@ -97,6 +108,7 @@
   color: white;
 }
 .development-dock-composer {
+  flex-shrink: 0;
   display: flex;
   align-items: flex-end;
   gap: 8px;
@@ -125,7 +137,7 @@
   height: 34px;
   outline: none;
 }
-:is(.app-development-dock, [data-localapp-running-composer]) .dock-send {
+.app-development-dock .dock-send {
   background: var(--foreground, #080808);
   color: var(--background, #fff);
   border-radius: 50%;
@@ -406,8 +418,6 @@
   --dsw-alias-bg-base: var(--background, #fff);
 }
 
-[data-localapp-running-composer] { width: 100%; min-width: 0; box-sizing: border-box; }
-
 /* Draft text spans the card; controls form a separate bottom row. */
 .development-dock-composer { flex-wrap:wrap; align-items:center; gap:10px; padding:16px 20px; }
 .development-dock-composer textarea { order:2; flex:0 0 100%; width:100%; min-height:64px; padding:4px 0 12px; }
@@ -432,4 +442,38 @@
 }
 .has-native-transcript .native-conversation-frame {
   display: block;
+}
+
+.app-development-dock.is-app-developer {
+  width: min(640px, calc(100% - 32px));
+  border-radius: 20px;
+}
+.is-app-developer .development-dock-header {
+  padding: 7px 12px;
+}
+.is-app-developer .development-dock-tools {
+  padding: 4px 12px;
+}
+.is-app-developer .development-dock-tools button,
+.is-app-developer .development-dock-composer .dock-model-trigger {
+  font-size: 11px;
+}
+.is-app-developer .development-dock-transcript {
+  height: min(39dvh, 360px);
+}
+.is-app-developer .development-dock-transcript:not(.has-native-transcript) {
+  padding: 12px 16px;
+}
+.is-app-developer .development-dock-composer {
+  padding: 10px 14px;
+  gap: 6px;
+}
+.is-app-developer .development-dock-composer textarea {
+  min-height: 48px;
+  padding-bottom: 6px;
+}
+@media (max-width: 600px) {
+  .app-development-dock.is-app-developer {
+    width: calc(100% - 16px);
+  }
 }

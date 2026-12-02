@@ -42,6 +42,7 @@ describe("收件箱 API（spec: 收件箱 API）", () => {
   let app: FastifyInstance;
   let baseUrl: string;
   let stop: () => Promise<void>;
+  let webRoot: string;
   const owner = BOOTSTRAP_USER_ID;
   const pageName = "inbox-source-app";
   let bobCookie: string;
@@ -49,7 +50,10 @@ describe("收件箱 API（spec: 收件箱 API）", () => {
   let aliceCookie: string;
 
   beforeAll(async () => {
-    const server = await createTestServer();
+    webRoot = fs.mkdtempSync(path.resolve("../../tmp/inbox-web-"));
+    fs.writeFileSync(path.join(webRoot, "inbox.html"), "<h1>收件箱</h1>");
+    fs.writeFileSync(path.join(webRoot, "inbox.txt"), "inbox flight payload");
+    const server = await createTestServer({ webRoot });
     app = server.app;
     baseUrl = getAppUrl(app);
     stop = server.stop;
@@ -93,7 +97,25 @@ describe("收件箱 API（spec: 收件箱 API）", () => {
     });
   });
 
-  afterAll(async () => { await stop(); });
+  afterAll(async () => {
+    await stop?.();
+    if (webRoot) fs.rmSync(webRoot, { recursive: true, force: true });
+  });
+
+  it("serves the inbox page and navigation payload only to signed-in users", async () => {
+    for (const [url, contentType, body] of [
+      ["/inbox", "text/html", "<h1>收件箱</h1>"],
+      ["/inbox.txt?_rsc=fixture", "text/x-component", "inbox flight payload"],
+    ]) {
+      const anonymous = await app.inject({ url });
+      expect(anonymous.statusCode).toBe(302);
+      expect(anonymous.headers.location).toBe("/");
+      const signedIn = await app.inject({ url, headers: { cookie: bobCookie } });
+      expect(signedIn.statusCode).toBe(200);
+      expect(signedIn.headers["content-type"]).toContain(contentType);
+      expect(signedIn.body).toBe(body);
+    }
+  });
 
   it("GET /api/inbox?limit=20 游标分页查询第一页", async () => {
     const res = await fetch(`${baseUrl}/api/inbox?limit=20`, { headers: { "Cookie": bobCookie } });

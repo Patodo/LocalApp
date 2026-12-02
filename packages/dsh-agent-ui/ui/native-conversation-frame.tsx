@@ -6,7 +6,6 @@ export interface NativeSelection { sessionId:string; title:string; running:boole
 export interface NativeCatalogEntry { id:string;title:string;updatedAt:number;pinned?:boolean }
 export interface NativeAttachment {id:string;name:string;size:number}
 export interface NavigationProps {
-  onRunningSeat?: (seat: HTMLElement | null) => void;
   onAttachments?: (files: NativeAttachment[]) => void;
   onComposerReady?: (port: NativeComposerPort | null) => void;
   sessionId?:string;
@@ -26,28 +25,15 @@ export function NativeConversationFrame(props: NavigationProps & {
   const awaitingSelection=useRef<{resolve:(id:string)=>void;reject:(error:Error)=>void}|null>(null);
   const {src, bind}=props;
   useEffect(()=>{
-    let observer:MutationObserver|undefined;
-    let seat:HTMLElement|undefined;
-    const setup=()=>{
-      const doc=frame.current?.contentDocument;if(!doc?.body?.nodeType)return;
-      doc.documentElement.style.overflowX="hidden";doc.body.style.overflowX="hidden";
-      for(const source of document.querySelectorAll('link[rel="stylesheet"],style')){
-        const clone=source.cloneNode(true) as HTMLElement;
-        if(clone instanceof HTMLLinkElement)clone.href=(source as HTMLLinkElement).href;
-        clone.dataset.localappComposerStyle="";doc.head.append(clone);
-      }
-      const scan=()=>{
-        const status=doc.querySelector<HTMLElement>("[data-chat-running]");
-        if(!status){seat?.remove();seat=undefined;navigation.current.onRunningSeat?.(null);return;}
-        status.style.display="none";
-        if(seat?.parentElement===status.parentElement)return;
-        seat?.remove();seat=doc.createElement("div");seat.dataset.localappRunningComposer="";
-        status.after(seat);navigation.current.onRunningSeat?.(seat);
-      };
-      observer?.disconnect();observer=new MutationObserver(scan);observer.observe(doc.body,{childList:true,subtree:true});scan();
+    const iframe = frame.current;
+    const setup = () => {
+      const doc = iframe?.contentDocument;
+      if (!doc?.body) return;
+      doc.documentElement.style.overflowX = "hidden";
+      doc.body.style.overflowX = "hidden";
     };
-    const iframe=frame.current;iframe?.addEventListener("load",setup);
-    return()=>{iframe?.removeEventListener("load",setup);observer?.disconnect();seat?.remove();navigation.current.onRunningSeat?.(null);};
+    iframe?.addEventListener("load", setup);
+    return () => iframe?.removeEventListener("load", setup);
   },[src]);
   useEffect(()=>{
     const target=frame.current?.contentWindow;

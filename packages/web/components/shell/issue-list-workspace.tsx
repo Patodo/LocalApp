@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type MouseEvent, type RefObject } from "react";
-import { CalendarDays, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, CircleDot, CircleSlash2, Copy, ListFilter, LoaderCircle, LockKeyhole, MessageSquare, Pin, Search, SlidersHorizontal, UserRound, X } from "lucide-react";
+import { CalendarDays, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, CircleDot, CircleSlash2, Copy, ListFilter, LoaderCircle, LockKeyhole, MessageSquare, Pin, Search, SlidersHorizontal, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { UserPicker } from "@/components/ui/user-picker";
 import { Input } from "@/components/ui/input";
 import { IssueLabelBadge } from "./issue-label-badge";
 import type { IssueListQuery } from "./issue-list-query";
@@ -128,6 +129,7 @@ export function IssueListWorkspace({
   onApplySavedView, onCreateSavedView, onUpdateSavedView, onCopySavedView, onDeleteSavedView, onRetrySavedViews, onLeaveSavedView,
 }: IssueListWorkspaceProps) {
   const [activeView, setActiveView] = useState<IssueListView>("all");
+  const filterUsers = users.map(user => ({ ...user, name: user.name || user.id }));
   const advancedFilterCount = activeAdvancedFilterCount(query, currentUserId);
   const [advancedFiltersOpen, setAdvancedFiltersOpen] = useState(() => advancedFilterCount > 0);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
@@ -493,24 +495,12 @@ export function IssueListWorkspace({
               <option value="">全部关闭原因</option><option value="completed">已完成</option><option value="not_planned">不计划处理</option>
             </select>
           </label>}
-          <label className="flex h-11 shrink-0 items-center gap-1.5 rounded-md border bg-background px-3 text-xs text-muted-foreground sm:h-8 sm:px-2">
-            <UserRound className="h-3.5 w-3.5" aria-hidden="true" />
-            <span className="sr-only">按创建者筛选</span>
-            <select aria-label="按创建者筛选" aria-keyshortcuts="U" value={query.author} onChange={(event) => onQueryChange({ author: event.target.value })} className="h-full min-w-0 cursor-pointer bg-transparent outline-none">
-              <option value="">全部创建者</option>
-              {query.author && !users.some((user) => user.id === query.author) && <option value={query.author}>{query.author}</option>}
-              {users.map((user) => <option key={user.id} value={user.id}>{user.displayName || user.name || user.id}</option>)}
-            </select>
-          </label>
-          <label className="flex h-11 shrink-0 items-center gap-1.5 rounded-md border bg-background px-3 text-xs text-muted-foreground sm:h-8 sm:px-2">
-            <UserRound className="h-3.5 w-3.5" aria-hidden="true" />
-            <span className="sr-only">按负责人筛选</span>
-            <select aria-label="按负责人筛选" aria-keyshortcuts="A" value={query.assignee} onChange={(event) => onQueryChange({ assignee: event.target.value })} className="h-full min-w-0 cursor-pointer bg-transparent outline-none">
-              <option value="">全部负责人</option>
-              <option value="none">未分配</option>
-              {users.map((user) => <option key={user.id} value={user.id}>{user.displayName || user.name || user.id}</option>)}
-            </select>
-          </label>
+          <UserPicker presentation="dropdown" triggerLabel="按创建者筛选" shortcut="U"
+            users={[{ id: "", name: "全部创建者" }, ...filterUsers]}
+            value={query.author} onValueChange={author => onQueryChange({ author })}/>
+          <UserPicker presentation="dropdown" triggerLabel="按负责人筛选" shortcut="A"
+            users={[{ id: "", name: "全部负责人" }, { id: "none", name: "未分配" }, ...filterUsers]}
+            value={query.assignee} onValueChange={assignee => onQueryChange({ assignee })}/>
           <label className="flex h-11 shrink-0 items-center gap-1.5 rounded-md border bg-background px-3 text-xs text-muted-foreground sm:h-8 sm:px-2">
             <CalendarDays className="h-3.5 w-3.5" aria-hidden="true" />
             <span className="sr-only">按里程碑筛选</span>

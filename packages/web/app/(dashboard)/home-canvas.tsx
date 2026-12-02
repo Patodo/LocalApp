@@ -42,7 +42,7 @@ type MarketApp = { userId: string; name: string; description?: string };
 type TileTemplate = Omit<Tile, "id" | "x" | "y">;
 type Gesture = {
   pointer: number; start: Point; origin: Point; scale: number; moved: boolean;
-  tile?: Tile; action?: "move" | "resize" | "rotate"; center?: Point;
+  tile?: Tile; group?: Tile[]; marqueeStart?: Point; action?: "move" | "resize" | "rotate"; center?: Point;
 };
 
 const backgrounds = [
@@ -60,8 +60,11 @@ const backgrounds = [
   { id: "robot-cat", label: "机器猫", tile: 256 },
   { id: "manga", label: "漫画拟声", tile: 256 },
 ] as const;
-type Background = typeof backgrounds[number]["id"];
-type Layout = { tiles: Tile[]; background: Background };
+type Background = typeof backgrounds[number]["id"] | "custom";
+type CustomBackground = { width: number; revision: string };
+type Layout = { tiles: Tile[]; background: Background; customBackground?: CustomBackground };
+const backgroundRoute = "/api/me/home-canvas/background";
+const backgroundImage = (pattern: CustomBackground) => `url("${backgroundRoute}?v=${encodeURIComponent(pattern.revision)}")`;
 type StoredLayout = (Layout & { system?: boolean }) | Tile[];
 
 const systemSections = {
@@ -90,14 +93,15 @@ function defaultLayout(): Layout {
 
 function readLayout(value: StoredLayout | null): Layout {
   if (Array.isArray(value)) return { tiles: value, background: "canvas" };
-  if (!value || value.system) return defaultLayout();
-  return { tiles: value.tiles, background: value.background };
+  if (!value) return defaultLayout();
+  if (value.system) return { ...defaultLayout(), customBackground: value.customBackground };
+  return { tiles: value.tiles, background: value.background, customBackground: value.customBackground };
 }
 
 const LIMIT = 200;
 const bounds = (value: number) => Math.max(-100000, Math.min(100000, Math.round(value)));
 const appHref = (owner: string, app: string) => `/${encodeURIComponent(owner)}/${encodeURIComponent(app)}/`;
-const titleOf = (tile: Tile) => tile.kind === "app" ? tile.name : tile.title || components[tile.kind].label;
+const titleOf = (tile: Tile) => tile.title || (tile.kind === "app" ? tile.name : components[tile.kind].label);
 const isCollection = (kind: Kind) => kind === "recent" || kind === "favorites";
 const safePath = (path: string) => /^\/(?!\/)[^\\\\]*$/.test(path) ? path : undefined;
 
@@ -119,8 +123,10 @@ const normalizeAngle = (angle: number) => ((Math.round(angle) + 180) % 360 + 360
 const radians = (degrees: number) => degrees * Math.PI / 180;
 const angleAt = (point: Point, center: Point) => Math.atan2(point.y - center.y, point.x - center.x);
 
-function tileBox(tile: Tile) {
-  const { width, height } = sizeOf(tile);
+type Rectangle = Point & { width: number; height: number; rotation?: number };
+
+function tileBox(tile: Rectangle) {
+  const { width, height } = tile;
   const angle = radians(tile.rotation ?? 0);
   const cos = Math.cos(angle), sin = Math.sin(angle);
   return {
@@ -130,8 +136,9 @@ function tileBox(tile: Tile) {
   };
 }
 
-function tilesOverlap(first: Tile, second: Tile) {
-  const a = tileBox(first), b = tileBox(second);
+function tilesOverlap(first: Tile, second: Tile | Rectangle) {
+  const a = tileBox({ ...first, ...sizeOf(first) });
+  const b = tileBox("kind" in second ? { ...second, ...sizeOf(second) } : second);
   const delta = { x: b.center.x - a.center.x, y: b.center.y - a.center.y };
   const dot = (u: Point, v: Point) => u.x * v.x + u.y * v.y;
   const radius = (box: ReturnType<typeof tileBox>, axis: Point) =>
@@ -139,6 +146,15 @@ function tilesOverlap(first: Tile, second: Tile) {
   // Touching edges alone do not change which card covers the other.
   return [a.horizontal, a.vertical, b.horizontal, b.vertical].every(axis =>
     Math.abs(dot(delta, axis)) < radius(a, axis) + radius(b, axis) - 1e-7);
+}
+
+function selectionBox(start: Point, end: Point): Rectangle {
+  return { x: Math.min(start.x, end.x), y: Math.min(start.y, end.y),
+    width: Math.abs(start.x - end.x), height: Math.abs(start.y - end.y) };
+}
+
+function gestureTiles(gesture: Gesture, point: Point): Tile[] {
+  return gesture.group?.map(tile => changeTile({ ...gesture, tile }, point)) ?? [changeTile(gesture, point)];
 }
 
 function adjacentOverlappingLayer(tiles: Tile[], index: number, direction: 1 | -1) {
@@ -201,21 +217,24 @@ export function HomeCanvas({ user, switcher = false }: {
   const [tiles, setTiles] = useState<Tile[]>([]);
   const [resetOpen, setResetOpen] = useState(false);
   const [background, setBackground] = useState<Background>("canvas");
+  const [customBackground, setCustomBackground] = useState<CustomBackground>();
   const [ready, setReady] = useState(false);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [error, setError] = useState("");
   const [camera, setCamera] = useState<Camera>({ x: 36, y: 32, scale: 1 });
-  const [selected, select] = useState<string>();
+  const [selected, select] = useState<string[]>([]);
+  const [marquee, setMarquee] = useState<Rectangle>();
+  const dragImage = useRef<HTMLCanvasElement>(null);
   const [palettePoint, setPalettePoint] = useState<Point>();
-  const [draft, setDraft] = useState<Tile>();
+  const [draft, setDraft] = useState<Tile[]>([]);
   const [editing, setEditing] = useState(false);
   const [menu, setMenu] = useState<Point & { tileId?: string }>();
   const [showCreate, setShowCreate] = useState(false);
   const [showDevelop, setShowDevelop] = useState(false);
   const [recent, setRecent] = useState<Hit[]>();
   const [favorites, setFavorites] = useState<Hit[]>();
-  const latestLayout = useRef({ tiles, background });
-  latestLayout.current = { tiles, background };
+  const latestLayout = useRef({ tiles, background, customBackground });
+  latestLayout.current = { tiles, background, customBackground };
   const cameraKey = `localapp:home-camera:${user.id}:${switcher ? "switcher" : "home"}`;
   const layoutSignal = `localapp:home-layout-changed:${user.id}`;
   const title = `${user.displayName || user.name}的首页`;
@@ -226,9 +245,10 @@ export function HomeCanvas({ user, switcher = false }: {
     request<StoredLayout | null>("/api/me/home-canvas", { signal: abort.signal })
       .then(saved => {
         if (abort.signal.aborted) return;
-        const { tiles: items, background } = readLayout(saved);
+        const { tiles: items, background, customBackground } = readLayout(saved);
         setTiles(items);
         setBackground(background);
+        setCustomBackground(customBackground);
         const remembered = readCamera(cameraKey);
         if (remembered) setCamera(remembered);
         else if (switcher || (area.current && area.current.clientWidth < 850)) fit(items);
@@ -263,7 +283,8 @@ export function HomeCanvas({ user, switcher = false }: {
       const layout = readLayout(saved);
       setTiles(layout.tiles);
       setBackground(layout.background);
-      select(id => layout.tiles.some(tile => tile.id === id) ? id : undefined);
+      setCustomBackground(layout.customBackground);
+      select(ids => ids.filter(id => layout.tiles.some(tile => tile.id === id)));
     } catch { /* A transient refresh failure must keep the current layout. */ }
   }
 
@@ -284,15 +305,16 @@ export function HomeCanvas({ user, switcher = false }: {
     };
   }, [layoutSignal, ready]);
 
-  function save(items: Tile[], nextBackground = background) {
+  function save(items: Tile[], nextBackground = background, nextCustomBackground = customBackground) {
     const revision = ++saveRevision.current;
     setTiles(items);
     setBackground(nextBackground);
+    setCustomBackground(nextCustomBackground);
     setError("");
     saveQueue.current = saveQueue.current.then(async () => {
       try {
         await request("/api/me/home-canvas", {
-          method: "PUT", headers: { "Content-Type": "application/json", "X-LocalApp-Home-User": user.id }, body: JSON.stringify({ tiles: items, background: nextBackground }),
+          method: "PUT", headers: { "Content-Type": "application/json", "X-LocalApp-Home-User": user.id }, body: JSON.stringify({ tiles: items, background: nextBackground, customBackground: nextCustomBackground }),
         });
         savedRevision.current = revision;
         setError("");
@@ -361,15 +383,18 @@ export function HomeCanvas({ user, switcher = false }: {
     const tile = tiles.find(item => item.id === card?.dataset.tile);
     const pan = event.button === 1 || (event.pointerType === "touch" && !tile);
     if (!pan && !editing) return;
-    if (editing && event.button === 0) select(tile?.id);
-    if (!pan && !tile) return;
+    if (gesture.current) return;
+    if (!pan && (!tile || !selected.includes(tile.id))) select(tile ? [tile.id] : []);
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
     const frame = card?.getBoundingClientRect();
     const action = target.closest<HTMLElement>("[data-transform]")?.dataset.transform;
     gesture.current = {
       pointer: event.pointerId, start: { x: event.clientX, y: event.clientY }, origin: camera, scale: camera.scale,
-      tile: pan ? undefined : tile, action: action === "resize" || action === "rotate" ? action : "move",
+      tile: pan ? undefined : tile,
+      group: !pan && tile && !action && selected.includes(tile.id) ? tiles.filter(item => selected.includes(item.id)) : undefined,
+      marqueeStart: !pan && !tile ? toCanvas({ x: event.clientX, y: event.clientY }) : undefined,
+      action: action === "resize" || action === "rotate" ? action : "move",
       center: frame ? { x: frame.left + frame.width / 2, y: frame.top + frame.height / 2 } : undefined, moved: false,
     };
   }
@@ -381,7 +406,11 @@ export function HomeCanvas({ user, switcher = false }: {
     const dx = point.x - current.start.x, dy = point.y - current.start.y;
     if (!current.moved && Math.hypot(dx, dy) < 3) return;
     current.moved = true;
-    if (current.tile) setDraft(changeTile(current, point));
+    if (current.marqueeStart) {
+      const box = selectionBox(current.marqueeStart, toCanvas(point));
+      setMarquee(box);
+      select(tiles.filter(tile => tilesOverlap(tile, box)).map(tile => tile.id));
+    } else if (current.tile) setDraft(gestureTiles(current, point));
     else setCamera(previous => ({ ...previous, x: current.origin.x + dx, y: current.origin.y + dy }));
   }
 
@@ -390,9 +419,15 @@ export function HomeCanvas({ user, switcher = false }: {
     if (!current || current.pointer !== event.pointerId) return;
     gesture.current = null;
     if (current.tile && current.moved && event.type === "pointerup") {
-      update(changeTile(current, { x: event.clientX, y: event.clientY }));
+      const changes = new Map(gestureTiles(current, { x: event.clientX, y: event.clientY }).map(tile => [tile.id, tile]));
+      save(tiles.map(tile => changes.get(tile.id) ?? tile));
     }
-    setDraft(undefined);
+    if (current.marqueeStart && current.moved) {
+      const box = selectionBox(current.marqueeStart, toCanvas({ x: event.clientX, y: event.clientY }));
+      select(event.type === "pointerup" ? tiles.filter(tile => tilesOverlap(tile, box)).map(tile => tile.id) : []);
+    }
+    setMarquee(undefined);
+    setDraft([]);
     if (refreshAfterGesture.current) {
       refreshAfterGesture.current = false;
       void refreshLayout();
@@ -408,7 +443,19 @@ export function HomeCanvas({ user, switcher = false }: {
     });
     const latest = latestLayout.current;
     if (!latest.tiles.some(tile => tile.id === tileId && tile.kind === "image")) return;
-    save(latest.tiles.map(tile => tile.id === tileId ? { ...tile, imageUrl: url } : tile), latest.background);
+    save(latest.tiles.map(tile => tile.id === tileId ? { ...tile, imageUrl: url } : tile), latest.background, latest.customBackground);
+  }
+
+  async function uploadBackground(file: File) {
+    const bitmap = await createImageBitmap(file).catch(() => { throw new Error("无法读取这张图片。"); });
+    const { width } = bitmap;
+    bitmap.close();
+    const body = new FormData();
+    body.set("image", file);
+    const { revision } = await request<{ revision: string }>(backgroundRoute, {
+      method: "POST", body, headers: { "X-LocalApp-Home-User": user.id },
+    });
+    save(latestLayout.current.tiles, "custom", { width, revision });
   }
 
   function update(tile: Tile) {
@@ -425,7 +472,7 @@ export function HomeCanvas({ user, switcher = false }: {
 
   function remove(id: string) {
     save(tiles.filter(tile => tile.id !== id));
-    if (selected === id) select(undefined);
+    select(ids => ids.filter(selectedId => selectedId !== id));
   }
 
   function activate(tile: Tile) {
@@ -455,12 +502,12 @@ export function HomeCanvas({ user, switcher = false }: {
     const rect = area.current!.getBoundingClientRect();
     const location = point ?? toCanvas({ x: rect.left + rect.width / 3, y: rect.top + rect.height / 3 });
     save([...tiles, { ...tile, ...location, id }]);
-    select(id);
+    select([id]);
   }
 
   function toggleEditing() {
     setEditing(value => !value);
-    select(undefined);
+    select([]);
     setMenu(undefined);
   }
 
@@ -489,12 +536,14 @@ export function HomeCanvas({ user, switcher = false }: {
       <DropdownMenuItem className="home-canvas-menu-item" onSelect={toggleEditing}><Pencil size={16}/>{editing ? "退出编辑" : "编辑画布"}</DropdownMenuItem>
     </DropdownMenuContent>
   </DropdownMenu>;
-  const activeTile = draft ?? tiles.find(tile => tile.id === selected);
+  const draftsById = new Map(draft.map(tile => [tile.id, tile]));
+  const activeTile = selected.length === 1 ? draftsById.get(selected[0]) ?? tiles.find(tile => tile.id === selected[0]) : undefined;
   const backgroundTile = backgrounds.find(option => option.id === background)?.tile ?? 20;
+  const customPattern = background === "custom" ? customBackground : undefined;
   const patternSize = Math.max(8, backgroundTile * camera.scale);
   const dragTile = palettePoint && paletteItem.current ? { ...paletteItem.current, ...palettePoint, id: "drag-preview" } : undefined;
 
-  return <div className="home-canvas-workspace" data-editing={editing}><div ref={area} className="home-canvas" aria-label="个人首页画布" data-background={background} data-canvas-selected={editing && !activeTile}
+  return <div className="home-canvas-workspace" data-editing={editing}><div ref={area} className="home-canvas" aria-label="个人首页画布" data-background={background} data-canvas-selected={editing && selected.length === 0}
     onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerEnd}
     onPointerCancel={pointerEnd} onLostPointerCapture={pointerEnd}
     onAuxClick={event => { if (event.button === 1) event.preventDefault(); }}
@@ -502,7 +551,7 @@ export function HomeCanvas({ user, switcher = false }: {
       if (switcher || !ready || !event.currentTarget.contains(event.target as Node)) return;
       event.preventDefault();
       const tileId = editing ? (event.target as Element).closest<HTMLElement>("[data-tile]")?.dataset.tile : undefined;
-      if (tileId) select(tileId);
+      if (tileId) select([tileId]);
       setMenu({ x: event.clientX, y: event.clientY, tileId });
     }}
     onDragOver={event => {
@@ -524,24 +573,28 @@ export function HomeCanvas({ user, switcher = false }: {
       setPalettePoint(undefined);
       add(item, toCanvas({ x: event.clientX, y: event.clientY }));
     }}
-    style={{ backgroundSize: `${patternSize}px ${patternSize}px`, backgroundPosition: `${camera.x}px ${camera.y}px` }}>
+    style={{ backgroundImage: customPattern ? backgroundImage(customPattern) : undefined,
+      backgroundSize: customPattern ? `${customPattern.width * camera.scale}px auto` : `${patternSize}px ${patternSize}px`,
+      backgroundPosition: `${camera.x}px ${camera.y}px` }}>
     <div className="home-canvas-surface" style={{ transform: `translate(${camera.x}px, ${camera.y}px) scale(${camera.scale})` }}>
       {tiles.map(tile => {
-        const visible = draft?.id === tile.id ? draft : tile;
+        const visible = draftsById.get(tile.id) ?? tile;
         const size = sizeOf(visible);
         const section = isSystemKind(tile.kind) ? systemSections[tile.kind].block : undefined;
-        const selectedForEdit = editing && selected === tile.id;
-        return <article key={tile.id} data-tile={tile.id} data-kind={tile.kind} data-system-tile={!!section} data-selected={selectedForEdit} data-dragging={draft?.id === tile.id}
+        const selectedForEdit = editing && selected.includes(tile.id);
+        return <article key={tile.id} data-tile={tile.id} data-kind={tile.kind} data-system-tile={!!section} data-selected={selectedForEdit} data-dragging={draftsById.has(tile.id)}
           className="home-canvas-card" style={{ left: visible.x, top: visible.y, ...size, transform: `rotate(${visible.rotation ?? 0}deg)` }}>
           <CanvasTileContent tile={tile} user={user} recent={recent} favorites={favorites}
-            editing={editing} selected={selectedForEdit} onSelect={() => editing ? select(tile.id) : activate(tile)}/>
-          {selectedForEdit && <>
+            editing={editing} selected={selectedForEdit} onSelect={() => editing ? select(ids => ids.includes(tile.id) ? ids : [tile.id]) : activate(tile)}/>
+          {selectedForEdit && selected.length === 1 && <>
             <Button size="icon" variant="outline" className="canvas-transform canvas-rotate" data-transform="rotate"
               aria-label="旋转卡片" title="拖动旋转" onClick={event => { if (event.detail === 0) update({ ...tile, rotation: normalizeAngle((tile.rotation ?? 0) + 15) }); }}><RotateCw size={12}/></Button>
             <Button size="icon" variant="outline" className="canvas-transform canvas-resize" data-transform="resize"
               aria-label="调整卡片大小" title="拖动调整大小" onClick={event => { if (event.detail === 0) update({ ...tile, width: clampSize(size.width + 12), height: clampSize(size.height + 12) }); }}/></>}
         </article>;
       })}
+      {marquee && <div className="home-canvas-marquee" aria-hidden="true"
+        style={{ left: marquee.x, top: marquee.y, width: marquee.width, height: marquee.height }}/>}
       {dragTile && <article className="home-canvas-card home-drag-preview" data-kind={dragTile.kind}
         data-system-tile={isSystemKind(dragTile.kind)} aria-hidden="true" inert
         style={{ left: dragTile.x, top: dragTile.y, ...sizeOf(dragTile) }}>
@@ -565,14 +618,13 @@ export function HomeCanvas({ user, switcher = false }: {
     <CreateApplicationDialog open={showCreate} onOpenChange={setShowCreate}/>
     <LocalDevelopmentDialog open={showDevelop} onOpenChange={setShowDevelop}/>
   </div>
-  {editing && <CanvasEditor user={user} recent={recent} favorites={favorites} tile={activeTile} background={background} onBackground={next => save(tiles, next)} onReset={() => setResetOpen(true)} owner={user.name} initialTitle={title}
+  {editing && <canvas ref={dragImage} width={1} height={1} className="pointer-events-none fixed left-0 top-0" aria-hidden="true"/>}
+  {editing && <CanvasEditor user={user} recent={recent} favorites={favorites} tile={activeTile} selectionCount={selected.length} background={background} customBackground={customBackground} uploadBackground={uploadBackground} onBackground={next => save(tiles, next)} onReset={() => setResetOpen(true)} owner={user.name} initialTitle={title}
     add={add} update={update} remove={remove} uploadImage={uploadImage}
     startDrag={(event, tile) => {
       paletteItem.current = tile;
       event.dataTransfer.effectAllowed = "copy";
-      const transparent = document.createElement("canvas");
-      transparent.width = transparent.height = 1;
-      event.dataTransfer.setDragImage(transparent, 0, 0);
+      if (dragImage.current) event.dataTransfer.setDragImage(dragImage.current, 0, 0);
       event.dataTransfer.setData("application/x-localapp-home-card", tile.kind);
     }}
     endDrag={() => { paletteItem.current = null; setPalettePoint(undefined); }}/>}
@@ -585,7 +637,7 @@ export function HomeCanvas({ user, switcher = false }: {
         <Button onClick={() => {
           setResetOpen(false);
           setEditing(false);
-          select(undefined);
+          select([]);
           const layout = defaultLayout();
           save(layout.tiles, layout.background);
           fit(layout.tiles);
@@ -596,9 +648,9 @@ export function HomeCanvas({ user, switcher = false }: {
   </div>;
 }
 
-function CanvasEditor({ user, recent, favorites, tile, background, onBackground, onReset, owner, initialTitle, add, update, remove, uploadImage, startDrag, endDrag }: {
+function CanvasEditor({ user, recent, favorites, tile, selectionCount, background, customBackground, uploadBackground, onBackground, onReset, owner, initialTitle, add, update, remove, uploadImage, startDrag, endDrag }: {
   user: CanvasUser; recent?: Hit[]; favorites?: Hit[];
-  tile?: Tile; background: Background; onBackground: (value: Background) => void; onReset: () => void; owner: string; initialTitle: string;
+  tile?: Tile; selectionCount: number; background: Background; customBackground?: CustomBackground; uploadBackground: (file: File) => Promise<void>; onBackground: (value: Background) => void; onReset: () => void; owner: string; initialTitle: string;
   add: (template: TileTemplate) => void; update: (tile: Tile) => void; remove: (id: string) => void;
   uploadImage: (id: string, file: File) => Promise<void>;
   startDrag: (event: DragEvent<HTMLButtonElement>, tile: TileTemplate) => void; endDrag: () => void;
@@ -660,9 +712,12 @@ function CanvasEditor({ user, recent, favorites, tile, background, onBackground,
         <TabsTrigger value="components">组件市场</TabsTrigger>
       </TabsList>
       <TabsContent value="properties">
-        {tile ? <TileProperties key={tile.id} tile={tile} update={update} uploadImage={uploadImage} remove={() => remove(tile.id)}/> :
+        {tile ? <TileProperties key={tile.id} tile={tile} update={update} uploadImage={uploadImage} remove={() => remove(tile.id)}/> : selectionCount > 1 ?
+          <p className="py-2 text-sm">已选中 {selectionCount} 张卡片</p> :
           <div className="space-y-2 py-2">
             <h3 className="text-sm font-medium">画布背景</h3>
+            <CustomBackgroundControls pattern={customBackground} selected={background === "custom"}
+              onSelect={() => onBackground("custom")} onUpload={uploadBackground}/>
             <div className="grid grid-cols-2 gap-2" role="group" aria-label="画布背景">
               {backgrounds.map(option => <Button type="button" key={option.id} variant={background === option.id ? "secondary" : "outline"}
                 aria-pressed={background === option.id} className="h-auto min-w-0 flex-col gap-1 px-1.5 py-1.5 text-xs"
@@ -759,6 +814,37 @@ function ComponentThumbnail(props: TileContentProps) {
   </div>;
 }
 
+function CustomBackgroundControls({ pattern, selected, onSelect, onUpload }: {
+  pattern?: CustomBackground; selected: boolean; onSelect: () => void; onUpload: (file: File) => Promise<void>;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  const [uploading, setUploading] = useState(false);
+  const [error, setError] = useState("");
+  return <div className="space-y-2">
+    {pattern && <Button type="button" variant={selected ? "secondary" : "outline"} aria-pressed={selected}
+      onClick={onSelect} className="h-auto w-full flex-col gap-1 p-2">
+      <span aria-hidden="true" className="home-background-swatch"
+        style={{ backgroundImage: backgroundImage(pattern), backgroundSize: "48px auto" }}/>
+      自定义图案
+    </Button>}
+    <Button type="button" variant="outline" size="sm" className="w-full justify-start" disabled={uploading}
+      onClick={() => input.current?.click()}><Upload size={15}/>{uploading ? "正在上传…" : pattern ? "更换图案" : "上传图案"}</Button>
+    <input ref={input} hidden type="file" aria-label="选择背景图案" accept="image/png,image/jpeg,image/webp"
+      onChange={async event => {
+        const file = event.currentTarget.files?.[0];
+        event.currentTarget.value = "";
+        if (!file || uploading) return;
+        if (file.size > 5 * 1024 * 1024) { setError("图片不能超过 5 MB。"); return; }
+        setError("");
+        setUploading(true);
+        try { await onUpload(file); }
+        catch (error) { setError(error instanceof Error ? error.message : "上传图案失败。"); }
+        finally { setUploading(false); }
+      }}/>
+    {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+  </div>;
+}
+
 function TileProperties({ tile, update, remove, uploadImage }: {
   tile: Tile; update: (tile: Tile) => void; remove: () => void; uploadImage: (id: string, file: File) => Promise<void>;
 }) {
@@ -776,6 +862,14 @@ function TileProperties({ tile, update, remove, uploadImage }: {
   ];
   return <div className="space-y-3 py-2">
     <p className="truncate text-sm font-medium" title={titleOf(tile)}>{titleOf(tile)}</p>
+    {tile.kind === "app" && <label className="grid gap-1 text-xs">卡片名称
+      <Input key={tile.title ?? ""} defaultValue={tile.title} placeholder={tile.name} maxLength={120}
+        onBlur={event => {
+          const title = event.currentTarget.value.trim() || undefined;
+          if (title !== tile.title) update({ ...tile, title });
+          else event.currentTarget.value = title ?? "";
+        }} onKeyDown={event => { if (event.key === "Enter" && !event.nativeEvent.isComposing) event.currentTarget.blur(); }}/>
+    </label>}
     {(tile.kind === "title" || tile.kind === "text" || tile.kind === "image") && <label className="grid gap-1 text-xs">{tile.kind === "image" ? "图片替代文字" : "标题"}
       <Input key={`${tile.id}:${tile.title ?? ""}`} aria-label="首页标题" defaultValue={tile.title} maxLength={120}
         onBlur={event => {

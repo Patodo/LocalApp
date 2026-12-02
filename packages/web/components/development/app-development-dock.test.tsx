@@ -444,16 +444,20 @@ it("allows queued messages during a native run and removes the full DSH entry",a
  fireEvent(window,new MessageEvent("message",{origin:window.location.origin,source:frame.contentWindow,data:{type:"localapp:native-composer-result",requestId:request.requestId}}));
  await waitFor(()=>expect(p.actions.setPrompt).toHaveBeenCalledWith(""));
 });
-it("places the shared composer at the live transcript status seat",async()=>{
+it("keeps the shared composer below the transcript throughout a native run",()=>{
  const p=props();render(<AppDevelopmentDock {...p} application={{owner:"owner",name:"my-app"}} />);
  const frame=screen.getByTitle("原生应用开发对话") as HTMLIFrameElement;
  const doc=document.implementation.createHTMLDocument('native');doc.body.innerHTML='<div data-chat-running>深度求索中</div>';
  Object.defineProperty(frame,'contentDocument',{configurable:true,value:doc});fireEvent.load(frame);
  fireEvent(window,new MessageEvent("message",{origin:window.location.origin,source:frame.contentWindow,data:{type:"localapp:native-selection",state:{sessionId:"native-one",title:"当前开发",running:true}}}));
  fireEvent.click(screen.getByLabelText("展开开发对话"));
- await waitFor(()=>expect(doc.querySelector('[data-localapp-running-composer] textarea')).toBeTruthy());
- expect(doc.querySelector<HTMLElement>('[data-chat-running]')!.style.display).toBe('none');
- expect(document.querySelector('.app-development-dock > .development-dock-composer')).toBeNull();
+ const input=screen.getByLabelText("应用修改需求");
+ const footer=document.querySelector(".app-development-dock > .development-dock-composer");
+ expect(footer).toContainElement(input);
+ expect(doc.querySelector("textarea")).toBeNull();
+ expect(doc.querySelector<HTMLElement>("[data-chat-running]")!.style.display).toBe("");
+ fireEvent(window,new MessageEvent("message",{origin:window.location.origin,source:frame.contentWindow,data:{type:"localapp:native-selection",state:{sessionId:"native-one",title:"当前开发",running:false}}}));
+ expect(footer).toContainElement(screen.getByLabelText("应用修改需求"));
 });
 it("keeps page annotations out of the draft and presents a removable summary",async()=>{
  const p=props();p.actions.setPrompt=vi.fn();

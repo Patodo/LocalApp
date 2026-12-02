@@ -187,6 +187,7 @@ export function mountRemoteAppGuides(root, slot) {
   return {
     register: controller.register,
     unregister: controller.unregister,
+    stop: controller.stop,
     onStep(listener) {
       const handle = (event) => listener(event.detail);
       window.addEventListener("localapp:guide-step", handle, { signal: listeners.signal });

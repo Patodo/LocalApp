@@ -24,6 +24,7 @@ export async function registerDevelopmentNative(app: FastifyInstance, host: Deve
   if (host.client) app.register(async pages => {
     pages.addHook("onRequest", async request => { await host.runtime((request.params as {id:string}).id,host.user(request),(request.params as {providerId?:string}).providerId ?? (request.query as {providerId?:string}).providerId); });
     for (const base of nativeBases) {
+    pages.get(base+"/status", async (_request, reply) => reply.header("Cache-Control", "no-store").send({ success: true, data: null }));
     pages.get(base+"/",async(request,reply)=>{
       const url=nativePrefix(request)+"/";
       const html='<!doctype html><html><head><meta charset="utf-8"><base href="'+url+'"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="client/entry.css"></head><body><div id="root"></div><script type="module" src="client/entry.js"></script></body></html>';

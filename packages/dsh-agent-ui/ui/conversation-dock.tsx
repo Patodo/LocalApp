@@ -33,7 +33,6 @@ import "./conversation-dock.css";
 interface NativeSelection { sessionId: string; title: string; running: boolean }
 interface NativeCatalogEntry { id: string; title: string; updatedAt: number; pinned?: boolean }
 export interface DockComponents {
-  renderPortal?: (content: ReactNode, target: Element) => ReactNode;
   DevelopmentDelivery?: JSXElementConstructor<{value:DevelopmentShellProps}>;
   markPage?: () => Promise<unknown>;
   clearPage?: () => Promise<unknown>;
@@ -58,7 +57,6 @@ export interface DockComponents {
   DevelopmentAgentSettings: JSXElementConstructor<{projectId: string}>;
   NativeConversationFrame: JSXElementConstructor<{
     providerId: string; sessionId?: string; newSession?: number;
-    onRunningSeat?: (seat: HTMLElement | null) => void;
     onAttachments?: (files: NativeAttachment[]) => void;
     onComposerReady?: (port: NativeComposerPort | null) => void;
     onCatalog?: (rows: NativeCatalogEntry[]) => void;
@@ -78,7 +76,7 @@ export interface DockIdentityProps {
   onVisibilityChange?: (visible: boolean) => void;
 }
 export function createConversationDock(components: DockComponents) {
-const { DevelopmentDelivery, renderPortal, markPage, clearPage, activatePage, Button, Textarea, Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+const { DevelopmentDelivery, markPage, clearPage, activatePage, Button, Textarea, Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
   DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuItem,
   DshMarkdown, DshDiff, DshTerminal, DevelopmentAgentSettings, NativeConversationFrame } = components;
 return function AppDevelopmentDock(
@@ -101,7 +99,6 @@ return function AppDevelopmentDock(
   const [pageSelection,setPageSelection]=useState<{label:string; image?:string; fileName?:string}|null>(null);
   const [marking,setMarking]=useState(false);
   const [nativeAttachments,setNativeAttachments] = useState<NativeAttachment[]>([]);
-  const [runningSeat,setRunningSeat]=useState<HTMLElement|null>(null);
   const [nativeSubmitting, setNativeSubmitting] = useState(false);
   const [nativeCommandError, setNativeCommandError] = useState("");
   const error = p.error || nativeCommandError;
@@ -421,7 +418,7 @@ return function AppDevelopmentDock(
   return (<>
     {minimized && mini}
     <section style={minimized?{display:"none"}:undefined}
-      className={`app-development-dock dsh-development ${expanded ? "is-expanded" : ""} ${running ? "is-running" : ""}`}
+      className={`app-development-dock dsh-development ${!userMode && input.application ? "is-app-developer" : ""} ${expanded ? "is-expanded" : ""} ${running ? "is-running" : ""}`}
       aria-label={userMode ? "应用 AI 对话" : "应用开发对话"}
     >
       <header className="development-dock-header">
@@ -509,7 +506,7 @@ return function AppDevelopmentDock(
           {expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
         </Button>
       </header>
-      {<div style={!expanded?{display:"none"}:undefined}>
+      {<div className="development-dock-body" style={!expanded?{display:"none"}:undefined}>
           {!userMode && p.project ? (
             <nav className="development-dock-tools" aria-label="开发操作">
               <Button variant="unstyled" size="none"
@@ -555,7 +552,7 @@ return function AppDevelopmentDock(
             </nav>
           ) : null}
           <div
-            className={nativeEnabled ? "development-dock-transcript has-native-transcript" : "development-dock-transcript"}
+            className={nativeEnabled && panel === "chat" ? "development-dock-transcript has-native-transcript" : "development-dock-transcript"}
             ref={transcript}
             role="log"
             aria-label={userMode ? "应用对话记录" : "开发对话记录"}
@@ -580,7 +577,6 @@ return function AppDevelopmentDock(
             )}
             {nativeEnabled && <div style={{height:"100%", minHeight:0, ...(panel!=="chat"?{display:"none"}:{})}}> <NativeConversationFrame
                 {...(userMode?{identity:"user" as const,applicationId:input.nativeUserAgent!.appId,agent:input.nativeUserAgent!}:{identity:"developer" as const,projectId:p.project!.id})}
-                onRunningSeat={setRunningSeat}
                 onAttachments={setNativeAttachments}
                 onComposerReady={port=>{nativeComposer.current=port;p.actions.nativeComposerReady?.(port);}}
                 providerId={p.provider} sessionId={nativeSession??p.selectedSession} newSession={nativeNew}
@@ -750,7 +746,7 @@ return function AppDevelopmentDock(
           }).finally(()=>setNativeSubmitting(false));
         }}
       />
-      {running && expanded && panel === "chat" && runningSeat && renderPortal ? renderPortal(composer,runningSeat) : composer}
+      {composer}
       <input
         ref={sourceInput}
         type="file"

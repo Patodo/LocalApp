@@ -9,8 +9,8 @@ import { ChoiceSelect } from "@localapp/ui/choice-select";
 type Project = { id: string; name: string };
 type Provider = { id: string; name: string; model: string };
 
-async function read(url: string) {
-  const response = await fetch(url, { credentials: "include" });
+async function read(url: string, signal?: AbortSignal) {
+  const response = await fetch(url, { credentials: "include", signal });
   const result = await response.json();
   if (!response.ok || !result.success) throw new Error(result.error || "加载失败");
   return result.data;
@@ -23,6 +23,22 @@ export function NativeDevelopmentEntry({ createAction }: { createAction?: ReactN
   const [provider, setProvider] = useState("");
   const [error, setError] = useState("");
   const [ready, setReady] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const [workspace, setWorkspace] = useState<{ url: string; error?: string }>();
+  const workspaceUrl = project && provider ? `/api/development/projects/${encodeURIComponent(project)}/native/${encodeURIComponent(provider)}/` : "";
+  const workspaceStatus = workspace?.url === workspaceUrl ? workspace : undefined;
+
+  useEffect(() => {
+    if (!workspaceUrl) return;
+    const controller = new AbortController();
+    setWorkspace(undefined);
+    void read(workspaceUrl + "status", controller.signal).then(() => {
+      if (!controller.signal.aborted) setWorkspace({ url: workspaceUrl });
+    }).catch(cause => {
+      if (!controller.signal.aborted) setWorkspace({ url: workspaceUrl, error: cause instanceof Error ? cause.message : "工作区启动失败。" });
+    });
+    return () => controller.abort();
+  }, [workspaceUrl, retry]);
 
   useEffect(() => {
     let active = true;
@@ -68,7 +84,15 @@ export function NativeDevelopmentEntry({ createAction }: { createAction?: ReactN
       <p className="text-sm text-muted-foreground">配置开发模型后即可打开工作区。</p>
       <Button asChild variant="outline"><a href="/my/models"><Settings2 />模型与 Agent</a></Button>
     </CardContent></Card>}
-    {project && provider && <iframe key={`${project}:${provider}`} title="原生应用开发工作区" className="min-h-[26rem] w-full flex-1 rounded-lg border"
-      src={`/api/development/projects/${encodeURIComponent(project)}/native/${encodeURIComponent(provider)}/`} />}
+    {workspaceUrl && (workspaceStatus?.error ? <Card className="shadow-none">
+      <CardContent className="space-y-3 px-5 py-6">
+        <div role="alert" className="space-y-1">
+          <h2 className="font-semibold">开发工作区暂时无法打开</h2>
+          <p className="text-sm text-muted-foreground">{workspaceStatus.error}</p>
+        </div>
+        <Button variant="outline" onClick={() => { setWorkspace(undefined); setRetry(value => value + 1); }}>重试</Button>
+      </CardContent>
+    </Card> : workspaceStatus ? <iframe key={workspaceUrl} title="原生应用开发工作区" className="min-h-[26rem] w-full flex-1 rounded-lg border"
+      src={workspaceUrl} /> : <p role="status" className="text-sm text-muted-foreground">正在启动开发工作区…</p>)}
   </section>;
 }

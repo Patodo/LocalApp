@@ -1,6 +1,5 @@
 "use client";
 import {DevelopmentDelivery} from "./development-delivery";
-import {createPortal} from "react-dom";
 import {currentApplicationContext,activatePageContext} from "./page-context";
 import { createConversationDock } from "@localapp/dsh-agent-ui/ui/conversation-dock";
 export type { DockIdentityProps } from "@localapp/dsh-agent-ui/ui/conversation-dock";
@@ -15,7 +14,6 @@ const LazyDevelopmentAgentSettings = lazy(() => import("./development-agent-sett
 const DevelopmentAgentSettings = (props: {projectId: string}) => <Suspense fallback={null}><LazyDevelopmentAgentSettings {...props} /></Suspense>;
 export const AppDevelopmentDock = createConversationDock({
   DevelopmentDelivery,
-  renderPortal:createPortal,
   markPage:()=>currentApplicationContext(true),
   clearPage:()=>currentApplicationContext(false,true),
   activatePage:activatePageContext,
