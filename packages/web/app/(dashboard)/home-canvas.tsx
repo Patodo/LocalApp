@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type DragEvent, type PointerEvent } from "react";
+import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import { ArrowUpRight, BellRing, ChevronRight, Layers2, Clock, Globe, Heading, Image as ImageIcon, Type, Maximize, Minus, Pencil, Plus, RotateCw, Search, Settings, Star, Store, Terminal, Trash2, Upload } from "lucide-react";
 import { AppIcon } from "@/components/app-icon";
@@ -35,7 +36,7 @@ const components = {
 } as const;
 type Kind = keyof typeof components | "app";
 type Point = { x: number; y: number };
-type Tile = Point & { id: string; kind: Kind; title?: string; owner?: string; name?: string; width?: number; height?: number; rotation?: number; imageUrl?: string };
+type Tile = Point & { id: string; kind: Kind; title?: string; owner?: string; name?: string; remote?: boolean; width?: number; height?: number; rotation?: number; imageUrl?: string };
 type Camera = Point & { scale: number };
 type Hit = { pagePath: string; pageName?: string };
 type MarketApp = { userId: string; name: string; description?: string };
@@ -201,9 +202,13 @@ function readCamera(key: string): Camera | undefined {
   } catch { /* Browser storage can be unavailable. */ }
 }
 
-export function HomeCanvas({ user, switcher = false }: {
+export type CanvasApp = { owner: string; name: string; remote?: boolean; title?: string };
+
+export function HomeCanvas({ user, switcher = false, switcherOpen = true, currentApp }: {
   user: { id: string; name: string; displayName?: string | null };
   switcher?: boolean;
+  switcherOpen?: boolean;
+  currentApp?: CanvasApp;
 }) {
   const router = useRouter();
   const area = useRef<HTMLDivElement>(null);
@@ -477,7 +482,7 @@ export function HomeCanvas({ user, switcher = false }: {
 
   function activate(tile: Tile) {
     if (tile.kind === "app" && tile.owner && tile.name) {
-      const href = appHref(tile.owner, tile.name);
+      const href = tile.remote ? `/remote/${encodeURIComponent(tile.name)}` : appHref(tile.owner, tile.name);
       window.open(href, "_blank", "noopener,noreferrer");
     }
     else if (tile.kind === "create") setShowCreate(true);
@@ -497,13 +502,43 @@ export function HomeCanvas({ user, switcher = false }: {
   }
 
   function add(tile: TileTemplate, point?: Point) {
-    if (!editing || tiles.length >= LIMIT) return;
+    if (tiles.length >= LIMIT) return;
     const id = globalThis.crypto?.randomUUID?.() ?? `tile-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const rect = area.current!.getBoundingClientRect();
     const location = point ?? toCanvas({ x: rect.left + rect.width / 3, y: rect.top + rect.height / 3 });
     save([...tiles, { ...tile, ...location, id }]);
     select([id]);
   }
+
+  function placeCurrentApp() {
+    const frame = area.current;
+    if (!ready || !currentApp || !frame) return;
+    const existing = tiles.find(tile => tile.kind === "app" && tile.owner === currentApp.owner &&
+      tile.name === currentApp.name && !!tile.remote === !!currentApp.remote);
+    if (existing) {
+      const { width, height } = sizeOf(existing);
+      setCamera(previous => ({
+        scale: previous.scale,
+        x: frame.clientWidth / 2 - (existing.x + width / 2) * previous.scale,
+        y: frame.clientHeight / 2 - (existing.y + height / 2) * previous.scale,
+      }));
+      select([existing.id]);
+    } else {
+      if (tiles.length >= LIMIT) {
+        setError("画布已满，请移除卡片后再添加。");
+        return;
+      }
+      add({ kind: "app", ...currentApp });
+    }
+    setEditing(true);
+  }
+
+  useEffect(() => {
+    if (!switcher || switcherOpen) return;
+    setEditing(false);
+    select([]);
+    setMenu(undefined);
+  }, [switcher, switcherOpen]);
 
   function toggleEditing() {
     setEditing(value => !value);
@@ -518,8 +553,12 @@ export function HomeCanvas({ user, switcher = false }: {
     { label: "置于顶层", target: tiles.length - 1 },
     { label: "置于底层", target: 0 },
   ];
-  const canvasMenu = !switcher && <DropdownMenu open={!!menu} onOpenChange={open => { if (!open) setMenu(undefined); }} modal={false}>
-    <DropdownMenuTrigger tabIndex={-1} aria-label="画布菜单" className="home-canvas-menu-anchor" style={{ left: menu?.x, top: menu?.y }}/>
+  const canvasMenu = (!switcher || editing) && <DropdownMenu open={!!menu} onOpenChange={open => { if (!open) setMenu(undefined); }} modal={false}>
+    {/* The sliding app switcher transforms its contents. Keep mouse coordinates in the document viewport. */}
+    {menu && createPortal(
+      <DropdownMenuTrigger tabIndex={-1} aria-label="画布菜单" className="home-canvas-menu-anchor" style={{ left: menu.x, top: menu.y }}/>,
+      document.body,
+    )}
     <DropdownMenuContent align="start" sideOffset={2} collisionPadding={8}>
       {layer >= 0 && <DropdownMenuSub>
         <DropdownMenuSubTrigger className="home-canvas-menu-item">
@@ -543,12 +582,12 @@ export function HomeCanvas({ user, switcher = false }: {
   const patternSize = Math.max(8, backgroundTile * camera.scale);
   const dragTile = palettePoint && paletteItem.current ? { ...paletteItem.current, ...palettePoint, id: "drag-preview" } : undefined;
 
-  return <div className="home-canvas-workspace" data-editing={editing}><div ref={area} className="home-canvas" aria-label="个人首页画布" data-background={background} data-canvas-selected={editing && selected.length === 0}
+  return <div className="home-canvas-workspace" data-editing={editing} data-switcher={switcher}><div ref={area} className="home-canvas" aria-label="个人首页画布" data-background={background} data-canvas-selected={editing && selected.length === 0}
     onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerEnd}
     onPointerCancel={pointerEnd} onLostPointerCapture={pointerEnd}
     onAuxClick={event => { if (event.button === 1) event.preventDefault(); }}
     onContextMenu={event => {
-      if (switcher || !ready || !event.currentTarget.contains(event.target as Node)) return;
+      if ((switcher && !editing) || !ready || !event.currentTarget.contains(event.target as Node)) return;
       event.preventDefault();
       const tileId = editing ? (event.target as Element).closest<HTMLElement>("[data-tile]")?.dataset.tile : undefined;
       if (tileId) select([tileId]);
@@ -610,7 +649,10 @@ export function HomeCanvas({ user, switcher = false }: {
       <output>{Math.round(camera.scale * 100)}%</output>
       <Button variant="ghost" size="icon" aria-label="放大画布" onClick={() => zoom(1.2, { x: area.current!.clientWidth / 2, y: area.current!.clientHeight / 2 })}><Plus size={16}/></Button>
       <Button variant="ghost" size="icon" aria-label="适应画布" onClick={() => fit()}><Maximize size={16}/></Button>
-      {!switcher && <Button variant={editing ? "secondary" : "ghost"} size="sm" disabled={!ready} onClick={toggleEditing}>
+      {switcher && !editing && currentApp && <Button variant="ghost" size="sm" disabled={!ready} onClick={placeCurrentApp}>
+        <Plus size={14}/>将本应用放入画布
+      </Button>}
+      {(!switcher || editing) && <Button variant={editing ? "secondary" : "ghost"} size="sm" disabled={!ready} onClick={toggleEditing}>
         <Pencil size={14}/>{editing ? "退出编辑" : "编辑画布"}
       </Button>}
     </div>
@@ -618,8 +660,8 @@ export function HomeCanvas({ user, switcher = false }: {
     <CreateApplicationDialog open={showCreate} onOpenChange={setShowCreate}/>
     <LocalDevelopmentDialog open={showDevelop} onOpenChange={setShowDevelop}/>
   </div>
-  {editing && <canvas ref={dragImage} width={1} height={1} className="pointer-events-none fixed left-0 top-0" aria-hidden="true"/>}
-  {editing && <CanvasEditor user={user} recent={recent} favorites={favorites} tile={activeTile} selectionCount={selected.length} background={background} customBackground={customBackground} uploadBackground={uploadBackground} onBackground={next => save(tiles, next)} onReset={() => setResetOpen(true)} owner={user.name} initialTitle={title}
+  {editing && !switcher && <canvas ref={dragImage} width={1} height={1} className="pointer-events-none fixed left-0 top-0" aria-hidden="true"/>}
+  {editing && !switcher && <CanvasEditor user={user} recent={recent} favorites={favorites} tile={activeTile} selectionCount={selected.length} background={background} customBackground={customBackground} uploadBackground={uploadBackground} onBackground={next => save(tiles, next)} onReset={() => setResetOpen(true)} owner={user.name} initialTitle={title}
     add={add} update={update} remove={remove} uploadImage={uploadImage}
     startDrag={(event, tile) => {
       paletteItem.current = tile;
@@ -773,7 +815,7 @@ function CanvasTileContent({ tile, user, recent, favorites, editing = false, sel
   const label = tile.kind === "image" ? (source
     ? <img className="home-canvas-image" src={source} alt={tile.title || "图片"} draggable={false} referrerPolicy="no-referrer" />
     : <ImageIcon aria-label="未设置图片" size={20}/>) : <>
-    {tile.kind === "app" && tile.owner && tile.name ? <AppIcon owner={tile.owner} name={tile.name} />
+    {tile.kind === "app" && tile.owner && tile.name ? <AppIcon owner={tile.owner} name={tile.name} remote={tile.remote} />
       : tile.kind !== "title" && tile.kind !== "text" && <Icon size={16}/>}
     <span title={titleOf(tile)}>{titleOf(tile)}</span>
     {tile.kind === "app" && <ArrowUpRight size={14} className="ml-auto text-muted-foreground"/>}

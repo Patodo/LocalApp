@@ -118,7 +118,9 @@ it.each([false, true])("brokers authenticated remote access with allUsers=%s", a
         await page.getByText("fixture ready").waitFor();
         expect(await page.locator("iframe").count()).toBe(0);
         await page.locator("[data-localapp-switcher-trigger]").click();
-        expect(await page.locator("#localapp-app-switcher iframe").getAttribute("src")).toBe("/app-switcher");
+        const switcherUrl = new URL((await page.locator("#localapp-app-switcher iframe").getAttribute("src"))!, base);
+        expect(switcherUrl.pathname).toBe("/app-switcher");
+        expect(switcherUrl.searchParams.get("remote")).toBe(endpoint.split("/").at(-1));
         expect(await page.locator("#remote-app iframe").count()).toBe(0);
         await page.getByRole("button", { name: "关闭应用切换" }).click();
         await page.evaluate(() => dispatchEvent(new PageTransitionEvent("pagehide")));

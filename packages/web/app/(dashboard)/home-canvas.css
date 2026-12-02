@@ -101,6 +101,7 @@
 }
 
 .home-canvas-toolbar { right: 16px; bottom: 16px; }
+.home-canvas-workspace[data-switcher=true] .home-canvas-toolbar { flex-wrap: wrap; max-width: calc(100% - 32px); }
 .home-canvas-toolbar output { min-width: 42px; text-align: center; font-size: 12px; font-variant-numeric: tabular-nums; }
 .home-canvas-status { left: 16px; top: 16px; padding-inline: 12px; font-size: 13px; }
 .home-canvas-menu-anchor { position: fixed; width: 1px; height: 1px; opacity: 0; pointer-events: none; }

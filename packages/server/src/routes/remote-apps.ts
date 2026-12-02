@@ -128,7 +128,7 @@ function setSwitcher(open) {
     switcherFrame = document.createElement("iframe");
     switcherFrame.title = "个人首页画布";
     switcherFrame.addEventListener("load", () => switcherFrame.contentDocument?.addEventListener("keydown", switcherEscape));
-    switcherFrame.src = "/app-switcher";
+    switcherFrame.src = ${JSON.stringify("/app-switcher?" + new URLSearchParams({ remote: app.id, title: app.title }))};
     switcher.append(switcherFrame);
   }
   switcher.dataset.open = String(open);

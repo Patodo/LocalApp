@@ -27,9 +27,9 @@ export function useAppIconRevision(owner: string, name: string) {
   return revision;
 }
 
-export function AppIcon({ owner, name }: { owner: string; name: string }) {
+export function AppIcon({ owner, name, remote }: { owner: string; name: string; remote?: boolean }) {
   const revision = useAppIconRevision(owner, name);
-  const source = `${appIconPath(owner, name)}?v=${revision}`;
+  const source = remote ? `/remote/${encodeURIComponent(name)}/proxy/app-icon.svg` : `${appIconPath(owner, name)}?v=${revision}`;
   const [broken, setBroken] = useState("");
   const letter = (value: string) => Array.from(value.trim())[0]?.toLocaleUpperCase() ?? "?";
   return <span className="home-app-monogram" aria-hidden="true">

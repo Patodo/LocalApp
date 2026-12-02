@@ -838,7 +838,7 @@ export function PlatformShell({ userId, name }: { userId: string; name: string }
       </div>
       {guideView.active && guideView.active.status !== "home-required" && appOnline && !showIssues && !developmentPreviewUrl && <AppGuideOverlay active={guideView.active} controller={guides} />}
       <div className="relative flex-1 overflow-hidden" data-localapp-app-area>
-        {user && <AppSwitcher open={switcherOpen && !showIssues} close={closeSwitcher} user={user} />}
+        {user && <AppSwitcher open={switcherOpen && !showIssues} close={closeSwitcher} user={user} currentApp={{ owner: userId, name }} />}
         <div data-localapp-app-background data-testid="app-background" inert={showIssues ? ("true" as unknown as boolean) : undefined} aria-hidden={showIssues ? true : undefined} className="absolute inset-0">
           <div className="h-full overflow-auto" data-localapp-app-container>
             {appOffline ? (

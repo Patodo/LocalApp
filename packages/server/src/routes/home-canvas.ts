@@ -21,6 +21,7 @@ const tileList = {
       rotation: { type: "number", minimum: -180, maximum: 180 },
       imageUrl: { type: "string", maxLength: 2048 },
       title: { type: "string", maxLength: 120 },
+      remote: { type: "boolean" },
       owner: { type: "string", pattern: "^[^/\\\\?#]+$", maxLength: 160 },
       name: { type: "string", pattern: "^[^/\\\\?#]+$", maxLength: 160 },
     },
