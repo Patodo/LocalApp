@@ -115,15 +115,21 @@ function shell(app: RemoteApp) {
 <div id="localapp-remote-app-area"><main id="remote-app"><p role="status">正在加载应用…</p></main>
 <aside id="localapp-app-switcher" class="localapp-app-switcher" data-open="false" aria-label="应用切换画布" aria-hidden="true" inert>
 <button class="localapp-switcher-close" type="button" data-close-switcher aria-label="关闭应用切换"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m18 6-12 12M6 6l12 12"/></svg></button>
-<iframe title="个人首页画布"></iframe></aside></div>
+</aside></div>
 <script type="module">
 import { animateTitleNoticeLiquid, stopTitleNoticeLiquid } from "/home/title-notice-liquid.mjs";
 import { mountRemoteAppGuides } from "/home/remote-app-guide.mjs";
 const switcher = document.getElementById("localapp-app-switcher");
 const switcherTrigger = document.querySelector("[data-localapp-switcher-trigger]");
-const switcherFrame = switcher.querySelector("iframe");
+let switcherFrame;
 function setSwitcher(open) {
-  if (open && !switcherFrame.hasAttribute("src")) switcherFrame.src = "/app-switcher";
+  if (open && !switcherFrame) {
+    switcherFrame = document.createElement("iframe");
+    switcherFrame.title = "个人首页画布";
+    switcherFrame.addEventListener("load", () => switcherFrame.contentDocument?.addEventListener("keydown", switcherEscape));
+    switcherFrame.src = "/app-switcher";
+    switcher.append(switcherFrame);
+  }
   switcher.dataset.open = String(open);
   switcher.inert = !open;
   switcher.setAttribute("aria-hidden", String(!open));
@@ -139,7 +145,6 @@ function switcherEscape(event) {
 switcherTrigger.addEventListener("click", () => setSwitcher(switcher.dataset.open !== "true"));
 switcher.querySelector("[data-close-switcher]").addEventListener("click", () => setSwitcher(false));
 document.addEventListener("keydown", switcherEscape, true);
-switcherFrame.addEventListener("load", () => switcherFrame.contentDocument?.addEventListener("keydown", switcherEscape));
 const root = document.getElementById("remote-app");
 const guides = mountRemoteAppGuides(root, document.getElementById("remote-app-guide-slot"));
 const options = ${options};
