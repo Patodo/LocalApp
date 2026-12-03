@@ -144,7 +144,7 @@
     {
       "path": "packages/server/tests/e2e-unified/agent-harness.spec.ts",
       "rule": "POSSIBLE_CREDENTIAL",
-      "sha256": "afd29bb8b658791fdceb9cb3cce657dd41b664ba36eda9ac19155c6063a89aef",
+      "sha256": "b0223a0aa75f6eadf979c951805e71ad1f0a61b14aafd2b8ebbacdd38da6c85c",
       "reason": "Reviewed synthetic test credentials and fixture values; no live account or model credentials."
     },
     {
