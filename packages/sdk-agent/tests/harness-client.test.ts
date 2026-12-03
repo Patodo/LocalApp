@@ -6,6 +6,17 @@ function stream(events: unknown[]) {
   return new Response(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(""));
 }
 describe("Harness browser client", () => {
+  it.each([
+    ["/serve/owner/application", "owner/application"],
+    ["/serve/owner/application/", "owner/application"],
+    ["/owner/application", "owner/application"],
+    ["/serve/owner", "platform"],
+    ["/my/settings", "platform"],
+  ])("resolves the application scope at %s", (pathname, appId) => {
+    vi.stubGlobal("window", { location: { pathname } });
+    expect(new HarnessAgent({ initialState: { systemPrompt: "" } }).appId).toBe(appId);
+  });
+
   it("streams text and preserves structured tool results", async () => {
     let release: () => void = () => {};
     const fetchMock = vi.fn(async (url: string, init: any) => {

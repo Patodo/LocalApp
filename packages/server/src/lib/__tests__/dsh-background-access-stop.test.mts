@@ -37,10 +37,13 @@ it.each(["application", "capabilities", "grants", "python", "provider", "mcp", "
       resolveApp: (_user, appId) => { if (!available) throw new Error("Application unavailable"); return { id: appId ?? "platform", capabilities: capabilitiesAllowed ? ["terminal", "jobs"] : [] }; },
       environment: async () => ({ checks: [] }) as any,
       clientAssets: async () => { throw new Error("Unused"); },
-      createHarness: config => { if (!config.root) throw new Error("Missing test workspace root"); workspaceRoot = path.join(config.root, "workspace"); return new DeepSeekHarness({ ...config, autoSessionTitles: false }); },
+      createHarness: config => { if (!config.root) throw new Error("Missing test workspace root"); workspaceRoot = config.applicationWorkspaceRoot ?? path.join(config.root, "workspace"); return new DeepSeekHarness({ ...config, autoSessionTitles: false }); },
     });
-    const run = await app.inject({ method: "POST", url: "/api/agent/run", payload: { appId: "alice/scheduled", sessionId: "scheduled-session", prompt: "Create reminder", systemPrompt: "", tools: [] } });
-    expect(run.statusCode).toBe(200);
+    const conversation = await app.inject("/api/agent/conversation?appId=alice/scheduled");
+    expect(conversation.statusCode, conversation.body).toBe(200);
+    const { sessionId } = conversation.json().data;
+    const run = await app.inject({ method: "POST", url: "/api/agent/run", payload: { appId: "alice/scheduled", sessionId, prompt: "Create reminder", systemPrompt: "", tools: [] } });
+    expect(run.statusCode, run.body).toBe(200);
     expect(run.body).toContain("Background started");
     let pid = 0;
     await expect.poll(async () => {
@@ -69,7 +72,7 @@ it.each(["application", "capabilities", "grants", "python", "provider", "mcp", "
     if (reason === "python") await fs.rm(path.join(root, "python-environment.json"));
     if (["provider", "mcp", "tools"].includes(reason)) settings.write("alice", initialSettings);
     await expect.poll(async () => {
-      const history = await app.inject("/api/agent/sessions/scheduled-session?appId=alice/scheduled");
+      const history = await app.inject(`/api/agent/sessions/${sessionId}?appId=alice/scheduled`);
       expect(history.statusCode, history.body).toBe(200);
       expect(history.body).toContain("Access background process");
       return true;

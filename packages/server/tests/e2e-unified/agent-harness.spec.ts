@@ -22,6 +22,14 @@ describe("unified Server DeepSeek Harness HTTP", () => {
   let developerSessionId:string;
   const modelRequests: any[] = [];
   let cancelledModelStreams = 0;
+  const applicationConversationUrl = (appId: string) => `/api/agent/conversation?${new URLSearchParams({ appId })}`;
+  const applicationSessionId = async (appId: string) => {
+    const response = await app.inject({ url: applicationConversationUrl(appId), headers: { "X-API-Key": adminKey } });
+    expect(response.statusCode, response.body).toBe(200);
+    const sessionId = response.json().data.sessionId;
+    expect(sessionId).toEqual(expect.any(String));
+    return sessionId as string;
+  };
   beforeAll(async () => {
     model = http.createServer(async (req, res) => {
       let raw = ""; for await (const chunk of req) raw += chunk;
@@ -1523,13 +1531,14 @@ describe("unified Server DeepSeek Harness HTTP", () => {
   });
   it("requires both application declarations and user grants before exposing extra tools", async () => {
     const owner = findUserByName("harness-http-admin")!;
+    const appId = "harness-http-admin/agent-app";
     const directory = path.join(dataDir, owner.id, "agent-app");
     await fs.mkdir(directory, { recursive: true });
     await fs.writeFile(path.join(directory, "meta.json"), JSON.stringify({ name: "agent-app", userId: owner.id, currentVersion: 1, versions: [], metadata: {}, pageAccess: { level: "owner" } }));
     await fs.writeFile(path.join(directory, "manifest.json"), JSON.stringify({ name: "agent-app", agent: { capabilities: ["files", "subagents"] } }));
     const own = (await app.inject({ method: "GET", url: "/api/agent/settings", headers: { "X-API-Key": adminKey } })).json().data;
-    expect((await app.inject({ method: "PUT", url: "/api/agent/settings", headers: { "X-API-Key": adminKey }, payload: { ...own, grants: { "harness-http-admin/agent-app": ["files", "terminal"] } } })).statusCode).toBe(200);
-    const input = { appId: "harness-http-admin/agent-app", sessionId: "declared-capabilities", prompt: "hello", systemPrompt: "Application prompt", tools: [] };
+    expect((await app.inject({ method: "PUT", url: "/api/agent/settings", headers: { "X-API-Key": adminKey }, payload: { ...own, grants: { [appId]: ["files", "terminal"] } } })).statusCode).toBe(200);
+    const input = { appId, sessionId: await applicationSessionId(appId), prompt: "hello", systemPrompt: "Application prompt", tools: [] };
     const response = await fetch(`${baseUrl}/api/agent/run`, { method: "POST", headers: { "X-API-Key": adminKey, "Content-Type": "application/json" }, body: JSON.stringify(input) });
     expect(response.status).toBe(200);
     await response.text();
@@ -1538,6 +1547,7 @@ describe("unified Server DeepSeek Harness HTTP", () => {
     expect(names).not.toContain("subagent");
     expect(names).not.toContain("bash");
     expect(modelRequests.at(-1).authorization).toBe("Bearer mock-key");
+    expect((await app.inject({ url: applicationConversationUrl(appId), headers: { "X-API-Key": outsiderKey } })).statusCode).toBe(400);
     expect((await app.inject({ method: "POST", url: "/api/agent/run", headers: { "X-API-Key": outsiderKey }, payload: input })).statusCode).toBe(400);
   });
 
@@ -1560,14 +1570,15 @@ describe("unified Server DeepSeek Harness HTTP", () => {
     const enabled = await app.inject({ url, headers: { "X-API-Key": adminKey } });
     expect(enabled.statusCode).toBe(200);
     expect(enabled.body).toContain("@deepseek-ai/dsh-client-ui-schedule");
-    const turn = await fetch(baseUrl + "/api/agent/run", { method: "POST", headers: { "X-API-Key": adminKey, "Content-Type": "application/json" }, body: JSON.stringify({ appId, providerId: "mock", sessionId: "native-schedule-session", prompt: "native schedule create", systemPrompt: "", tools: [] }) });
+    const sessionId = await applicationSessionId(appId);
+    const turn = await fetch(baseUrl + "/api/agent/run", { method: "POST", headers: { "X-API-Key": adminKey, "Content-Type": "application/json" }, body: JSON.stringify({ appId, providerId: "mock", sessionId, prompt: "native schedule create", systemPrompt: "", tools: [] }) });
     expect(turn.status).toBe(200);
     expect(await turn.text()).toContain("native schedule created");
     for (const method of ["catalog"]) {
       const response = await app.inject({ method: "POST", url: url + "api/schedule/" + method, headers: { "X-API-Key": adminKey }, payload: { type: "client-request", rpcId: "schedule-" + method, method: "schedule/" + method, payload: { args: {} } } });
       expect(response.statusCode, response.body).toBe(200);
       expect(response.json().result.ok, response.body).toBe(true);
-      expect(response.json().result.value).toEqual([expect.objectContaining({ title: "Native schedule marker", sessionId: "native-schedule-session" })]);
+      expect(response.json().result.value).toEqual([expect.objectContaining({ title: "Native schedule marker", sessionId })]);
     }
     const { chromium } = await import("@playwright/test");
     const browser = await chromium.launch({ channel: "chrome", headless: true });
@@ -1601,7 +1612,8 @@ describe("unified Server DeepSeek Harness HTTP", () => {
     const appId = "harness-http-admin/background-app";
     const own = (await app.inject({ url: "/api/agent/settings", headers: { "X-API-Key": adminKey } })).json().data;
     expect((await app.inject({ method: "PUT", url: "/api/agent/settings", headers: { "X-API-Key": adminKey }, payload: { ...own, grants: { ...own.grants, [appId]: ["terminal", "jobs"] } } })).statusCode).toBe(200);
-    const turn = await fetch(baseUrl + "/api/agent/run", { method: "POST", headers: { "X-API-Key": adminKey, "Content-Type": "application/json" }, body: JSON.stringify({ appId, providerId: "mock", sessionId: "native-background-session", prompt: "native background command", systemPrompt: "", tools: [] }) });
+    const sessionId = await applicationSessionId(appId);
+    const turn = await fetch(baseUrl + "/api/agent/run", { method: "POST", headers: { "X-API-Key": adminKey, "Content-Type": "application/json" }, body: JSON.stringify({ appId, providerId: "mock", sessionId, prompt: "native background command", systemPrompt: "", tools: [] }) });
     expect(turn.status).toBe(200);
     expect(await turn.text()).toContain("native background started");
     const scope = Buffer.from(JSON.stringify({ appId, providerId: "mock" })).toString("base64url");

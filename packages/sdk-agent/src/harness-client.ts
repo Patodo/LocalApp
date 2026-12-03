@@ -35,8 +35,8 @@ export class HarnessAgent {
   constructor(options: { initialState: { systemPrompt: string }; proxyUrl?: string; appId?: string }) {
     this.state = { ...options.initialState, tools: [], messages: [], isStreaming: false, interactions: [] };
     this.proxyUrl = options.proxyUrl ?? "";
-    const match = typeof window === "undefined" ? null : window.location.pathname.match(/^\/(?:serve\/)?([^/]+)\/([^/]+)\//);
-    this.appId = options.appId ?? (match && !["my", "api"].includes(match[1]) ? `${match[1]}/${match[2]}` : "platform");
+    const match = typeof window === "undefined" ? null : window.location.pathname.match(/^\/(?:serve\/)?([^/]+)\/([^/]+)(?:\/|$)/);
+    this.appId = options.appId ?? (match && !["my", "api", "serve"].includes(match[1]) ? `${match[1]}/${match[2]}` : "platform");
   }
   private readonly proxyUrl: string;
   readonly appId: string;

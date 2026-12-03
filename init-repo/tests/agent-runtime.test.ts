@@ -32,6 +32,13 @@ function mockMeResponse(user: { id: string; name: string } | null) {
   };
 }
 
+function mockApplicationConversation() {
+  mockFetch.mockResolvedValueOnce(Response.json({
+    success: true,
+    data: { sessionId: "fixture-conversation", hasHistory: false },
+  }));
+}
+
 import { HarnessAgent, buildSystemPrompt, fetchSchemaContext, createSystemTools, convertUserTool } from "@localapp/sdk-agent";
 
 describe("agent-runtime > Scenario: 基本初始化", () => {
@@ -93,10 +100,18 @@ describe("agent-runtime > Scenario: 带系统提示初始化", () => {
 describe("agent-runtime > Scenario: 正常调用", () => {
   it("HarnessAgent 使用 Server 运行入口", async () => {
     mockFetch.mockReset();
+    mockApplicationConversation();
     mockFetch.mockResolvedValueOnce(new Response('data: {"type":"done"}\n\n'));
     const agent = new HarnessAgent({ initialState: { systemPrompt: "帮助用户" } });
     await agent.prompt("你好");
-    expect(mockFetch.mock.calls[0][0]).toBe("/api/agent/run");
+    expect(mockFetch.mock.calls.map(([url]) => url)).toEqual([
+      "/api/agent/conversation?appId=user1%2Fmyapp",
+      "/api/agent/run",
+    ]);
+    expect(JSON.parse(mockFetch.mock.calls[1][1].body)).toMatchObject({
+      appId: "user1/myapp",
+      sessionId: "fixture-conversation",
+    });
     expect(agent.state.errorMessage).toBeUndefined();
   });
 });
@@ -152,6 +167,7 @@ describe("agent-runtime > Scenario: 多轮工具调用", () => {
 describe("agent-runtime > Scenario: 纯文本回复", () => {
   it("处理 Harness 的流式文本", async () => {
     mockFetch.mockReset();
+    mockApplicationConversation();
     mockFetch.mockResolvedValueOnce(new Response('data: {"type":"assistant_start"}\n\ndata: {"type":"text_delta","text":"你好"}\n\ndata: {"type":"done"}\n\n'));
     const agent = new HarnessAgent({ initialState: { systemPrompt: "" } });
     await agent.prompt("你好");

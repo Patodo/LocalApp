@@ -33,6 +33,13 @@ beforeAll(async () => {
 }, 30_000);
 afterAll(async () => { if (model) await new Promise<void>((resolve) => model.close(() => resolve())); await server?.stop(); });
 const api = (cookie: string, url: string, method = "GET", body?: unknown) => fetch(`${server.baseUrl}/api/agent/${url}`, { method, headers: { Cookie: cookie, "Content-Type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) });
+async function applicationSessionId(cookie: string) {
+  const response = await api(cookie, `conversation?${new URLSearchParams({ appId })}`);
+  const result = await response.json();
+  expect(response.status, JSON.stringify(result)).toBe(200);
+  expect(result.data.sessionId).toEqual(expect.any(String));
+  return result.data.sessionId as string;
+}
 it("saves per-user choices and enforces them in a real Server/DSH model request", async () => {
   const defaultSettings = await (await api(alice, `app-settings?appId=${appId}`)).json();
   const initial = await (await api(alice, "settings")).json();
@@ -54,7 +61,8 @@ it("saves per-user choices and enforces them in a real Server/DSH model request"
   expect((await fetch(`${server.baseUrl}/api/agent/app-settings?appId=${appId}`)).status).toBe(401);
   const previous = await (await api(alice, "settings")).json();
   expect((await api(alice, "settings", "PUT", { ...previous.data, providers: [{ id: "mock", name: "Mock", protocol: "openai-completions", baseUrl: modelUrl, model: "test", apiKey: "test" }], defaultProviderId: "mock" })).status).toBe(200);
-  const run = await api(alice, "run", "POST", { appId, sessionId: "selected-tools", prompt: "Read", systemPrompt: "Application", tools: ["deleteRecord", "listRecords"].map((name) => ({ name, description: name, parameters: { type: "object", properties: {} } })) });
+  const sessionId = await applicationSessionId(alice);
+  const run = await api(alice, "run", "POST", { appId, sessionId, prompt: "Read", systemPrompt: "Application", tools: ["deleteRecord", "listRecords"].map((name) => ({ name, description: name, parameters: { type: "object", properties: {} } })) });
   expect(run.status).toBe(200);
   expect(await run.text()).toContain('"type":"done"');
   // The auxiliary naming request has no tools; inspect the application request.
@@ -88,8 +96,10 @@ it("limits system environment checks to admins and rejects skills with missing s
   settings.write("skillowner", { ...saved, applications: { ...saved.applications, [appId]: { ...saved.applications[appId], skills: ["pdf"] } } });
   const effective = await (await api(alice, `app-settings?appId=${appId}`)).json();
   expect(effective.data.enabledSkills).toEqual([]);
-  const run = await api(alice, "run", "POST", { appId, sessionId: "missing-system-dependencies", prompt: "Read", systemPrompt: "Application", tools: [] });
+  const sessionId = await applicationSessionId(alice);
+  const run = await api(alice, "run", "POST", { appId, sessionId, prompt: "Read", systemPrompt: "Application", tools: [] });
+  expect(run.status).toBe(200);
   expect(await run.text()).toContain('"type":"done"');
   const root = createHash("sha256").update(JSON.stringify(["skillowner", appId, "mock"])).digest("hex");
-  expect(fs.existsSync(path.join(server.dataDir, "agent", root, "workspace/.localapp-public-skills/pdf"))).toBe(false);
+  expect(fs.readdirSync(path.join(server.dataDir, "agent", root, "workspace", ".localapp-public-skills"))).not.toContain("pdf");
 });

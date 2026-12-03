@@ -34,8 +34,11 @@ it.each(["application", "grants"] as const)("stops persisted schedules when %s a
       clientAssets: async () => { throw new Error("Unused"); },
       createHarness: config => new DeepSeekHarness({ ...config, autoSessionTitles: false }),
     });
-    const run = await app.inject({ method: "POST", url: "/api/agent/run", payload: { appId: "alice/scheduled", sessionId: "scheduled-session", prompt: "Create reminder", systemPrompt: "", tools: [] } });
-    expect(run.statusCode).toBe(200);
+    const conversation = await app.inject("/api/agent/conversation?appId=alice/scheduled");
+    expect(conversation.statusCode, conversation.body).toBe(200);
+    const { sessionId } = conversation.json().data;
+    const run = await app.inject({ method: "POST", url: "/api/agent/run", payload: { appId: "alice/scheduled", sessionId, prompt: "Create reminder", systemPrompt: "", tools: [] } });
+    expect(run.statusCode, run.body).toBe(200);
     const before = requests.length;
     expect(before).toBeGreaterThanOrEqual(2);
     if (reason === "application") available = false;
@@ -45,7 +48,7 @@ it.each(["application", "grants"] as const)("stops persisted schedules when %s a
     expect(requests).toHaveLength(before);
     available = true;
     if (reason === "grants") settings.write("alice", { ...settings.read("alice"), grants: { "alice/scheduled": ["schedule"] } });
-    const history = await app.inject("/api/agent/sessions/scheduled-session?appId=alice/scheduled");
+    const history = await app.inject(`/api/agent/sessions/${sessionId}?appId=alice/scheduled`);
     expect(history.statusCode).toBe(200);
     expect(history.body).toContain("Access reminder");
     await expect.poll(() => requests.some(request => JSON.stringify(request.messages).includes("Deliver access reminder marker") && request.messages.some((message: any) => message.role === "user" && JSON.stringify(message.content).includes("Deliver access reminder marker"))), { timeout: 5000 }).toBe(true);

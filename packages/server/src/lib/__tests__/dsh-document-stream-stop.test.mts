@@ -44,7 +44,10 @@ it.each(["documents", "application", "capabilities", "grants"] as const)("stoppi
       clientAssets: async () => { throw new Error("Unused"); },
       createHarness: config => new DeepSeekHarness({ ...config, autoSessionTitles: false }),
     });
-    for (const [appId, sessionId, prompt] of [["platform", "document-stream", "Document stream marker"], ["alice/ordinary", "ordinary-stream", "Ordinary stream marker"]]) {
+    const conversation = await app.inject("/api/agent/conversation?appId=alice/ordinary");
+    expect(conversation.statusCode, conversation.body).toBe(200);
+    const ordinarySessionId = conversation.json().data.sessionId;
+    for (const [appId, sessionId, prompt] of [["platform", "document-stream", "Document stream marker"], ["alice/ordinary", ordinarySessionId, "Ordinary stream marker"]]) {
       runs.push(app.inject({ method: "POST", url: "/api/agent/run", payload: { appId, sessionId, prompt, systemPrompt: "", tools: [] } }));
     }
     await expect.poll(() => opened.size, { timeout: 5000 }).toBe(2);
@@ -71,7 +74,7 @@ it.each(["documents", "application", "capabilities", "grants"] as const)("stoppi
     else if (reason === "application") expect(await fs.readdir(workspace)).toContain("pdf");
     else expect(await fs.readdir(workspace)).toEqual([]);
     expect(aborted).toEqual(new Set(["document"]));
-    const cancelled = await app.inject({ method: "POST", url: "/api/agent/cancel", payload: { appId: "alice/ordinary", sessionId: "ordinary-stream" } });
+    const cancelled = await app.inject({ method: "POST", url: "/api/agent/cancel", payload: { appId: "alice/ordinary", sessionId: ordinarySessionId } });
     expect(cancelled.json().success).toBe(true);
     await runs[1];
     expect(aborted).toEqual(new Set(["document", "ordinary"]));
