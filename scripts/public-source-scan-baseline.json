@@ -190,12 +190,6 @@
       "reason": "Reviewed synthetic test credentials and fixture values; no live account or model credentials."
     },
     {
-      "path": "packages/server/tests/integration/dsh-history-migration.test.ts",
-      "rule": "POSSIBLE_CREDENTIAL",
-      "sha256": "cd4f1fbe7591a1bbe43169dfcbad342afeace997487ac81b048fb87e4618d006",
-      "reason": "Reviewed synthetic test credentials and fixture values; no live account or model credentials."
-    },
-    {
       "path": "packages/server/tests/integration/dsh-version-upgrade.test.ts",
       "rule": "POSSIBLE_CREDENTIAL",
       "sha256": "46783293b64a3c4d455c483be07687e6812c6ce1f69355c22e248768c0b0be4f",
