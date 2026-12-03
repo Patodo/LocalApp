@@ -216,14 +216,20 @@
     {
       "path": "packages/dsh-agent-runtime/src/harness.mts",
       "rule": "POSSIBLE_CREDENTIAL",
-      "sha256": "e279b1a26dc781b2326f141fb59a297bbe2b705b6fd58625b593fafbf8ed33a4",
+      "sha256": "4a9f17f0eb2470933bc431a64b83d4a3074f2fb4d3f096f71e75a2d6ca51a762",
       "reason": "Model credential environment variable name; no credential value."
     },
     {
       "path": "packages/dsh-device-services/src/device-control-routes.cts",
       "rule": "POSSIBLE_CREDENTIAL",
-      "sha256": "3307621588f9945ba17a29586d0588c6cca955c1503b5277be3b22eb1a60fb51",
+      "sha256": "8c2225b446ed34c1d7eca606abee99444bf7d1c17bf0d859843248ac5c4be5a2",
       "reason": "HTTP header name for device control; no credential value."
+    },
+    {
+      "path": "packages/server/src/routes/__tests__/device-action-auth.test.ts",
+      "rule": "POSSIBLE_CREDENTIAL",
+      "sha256": "a0926e1defee30d4c14eab198669088e8a586f55f00a7cbd4193df2f092ac555",
+      "reason": "Synthetic device control token used only by this authentication test."
     },
     {
       "path": "packages/dsh-device-services/src/device-notifications-routes.cts",

@@ -1,5 +1,10 @@
 FROM node:24-slim AS runtime
 
+COPY deploy/production/install-agent-python.sh deploy/production/agent-document-requirements.txt /opt/localapp-document-build/
+RUN sh /opt/localapp-document-build/install-agent-python.sh /opt/localapp-document-build/agent-document-requirements.txt \
+    && rm -rf /opt/localapp-document-build
+ENV PATH="/opt/localapp-python/bin:${PATH}"
+
 WORKDIR /app
 COPY tmp/localapp-package/localapp-*.tgz /dist/localapp.tgz
 RUN npm install --global /dist/localapp.tgz \

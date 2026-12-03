@@ -25,13 +25,11 @@ import {
   MessageSquare,
   Check,
 } from "lucide-react";
-import type { NativeComposerPort, NativeAttachment } from "./native-conversation-frame";
+import type { NativeComposerPort, NativeAttachment, NativeSelection, NavigationProps } from "./native-conversation-frame";
 import type { DevelopmentShellProps } from "./conversation-types";
 import type { HarnessAgent } from "@localapp/sdk-agent/harness-client";
 import type { JSXElementConstructor, TextareaHTMLAttributes } from "react";
 import "./conversation-dock.css";
-interface NativeSelection { sessionId: string; title: string; running: boolean }
-interface NativeCatalogEntry { id: string; title: string; updatedAt: number; pinned?: boolean }
 export interface DockComponents {
   DevelopmentDelivery?: JSXElementConstructor<{value:DevelopmentShellProps}>;
   markPage?: () => Promise<unknown>;
@@ -55,17 +53,22 @@ export interface DockComponents {
   DshDiff: JSXElementConstructor<{changes: any[]}>;
   DshTerminal: JSXElementConstructor<{command: string; output: string; running?: boolean}>;
   DevelopmentAgentSettings: JSXElementConstructor<{projectId: string}>;
-  NativeConversationFrame: JSXElementConstructor<{
-    providerId: string; sessionId?: string; newSession?: number;
-    onAttachments?: (files: NativeAttachment[]) => void;
-    onComposerReady?: (port: NativeComposerPort | null) => void;
-    onCatalog?: (rows: NativeCatalogEntry[]) => void;
-    onSelection?: (selection: NativeSelection | null) => void;
-  } & ({identity: "user"; applicationId: string; agent: HarnessAgent} | {identity: "developer"; projectId: string})>;
+  ClearConversationDialog: JSXElementConstructor<{disabled: boolean; onClear: () => Promise<void>}>;
+  NativeConversationFrame: JSXElementConstructor<NavigationProps & {providerId: string} & (
+    {identity: "user"; applicationId: string; agent: HarnessAgent} | {identity: "developer"; projectId: string}
+  )>;
 }
 export interface DockIdentityProps {
   nativeUserAgent?: HarnessAgent;
   userConversationEnabled?: boolean;
+  applicationConversation?: {
+    sessionId?: string;
+    hasHistory: boolean;
+    revision: number;
+    clearing: boolean;
+    onSelect: (sessionId: string) => void;
+    onClear: () => Promise<void>;
+  };
   identity?: "developer" | "user";
   onPreview?: (url: string | null) => void;
   onIdentityChange?: (identity: "developer" | "user") => void;
@@ -78,7 +81,7 @@ export interface DockIdentityProps {
 export function createConversationDock(components: DockComponents) {
 const { DevelopmentDelivery, markPage, clearPage, activatePage, Button, Textarea, Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
   DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuItem,
-  DshMarkdown, DshDiff, DshTerminal, DevelopmentAgentSettings, NativeConversationFrame } = components;
+  DshMarkdown, DshDiff, DshTerminal, DevelopmentAgentSettings, NativeConversationFrame, ClearConversationDialog } = components;
 return function AppDevelopmentDock(
   input: DevelopmentShellProps & DockIdentityProps & {
     application?: { owner: string; name: string };
@@ -87,6 +90,8 @@ return function AppDevelopmentDock(
 ) {
   const userMode = input.identity === "user";
   const p = userMode && input.userConversation ? { ...input, ...input.userConversation } : input;
+  const applicationConversation = userMode ? input.applicationConversation : undefined;
+  const clearingConversation = applicationConversation?.clearing;
   const [expanded, setExpanded] = useState(false);
   useEffect(() => {if (input.application && new URLSearchParams(window.location.search).get("creation")) setExpanded(true);}, []);
   const [minimized, setMinimized] = useState(false);
@@ -96,6 +101,8 @@ return function AppDevelopmentDock(
   const historyTrigger = useRef<HTMLButtonElement>(null);
   const [panel, setPanel] = useState<"chat" | "changes" | "build" | "delivery">("chat");
   const nativeComposer = useRef<NativeComposerPort | null>(null);
+  const awaitingComposer = useRef<{ resolve: (port: NativeComposerPort) => void; cancel: () => void } | null>(null);
+  const submittingDraft = useRef(false);
   const [pageSelection,setPageSelection]=useState<{label:string; image?:string; fileName?:string}|null>(null);
   const [marking,setMarking]=useState(false);
   const [nativeAttachments,setNativeAttachments] = useState<NativeAttachment[]>([]);
@@ -103,31 +110,52 @@ return function AppDevelopmentDock(
   const [nativeCommandError, setNativeCommandError] = useState("");
   const error = p.error || nativeCommandError;
   const [nativeSelection,setNativeSelection]=useState<NativeSelection|null>(null);
+  const syncedNativeUserSession=useRef<{scope:string;id:string}|null>(null);
   const [nativeSession,setNativeSession]=useState<string|undefined>();
+  const [nativeSessionRevision,setNativeSessionRevision]=useState(0);
   const [nativeNew,setNativeNew]=useState(0);
   const [nativeHistory,setNativeHistory]=useState<DevelopmentShellProps["sessions"]|null>(null);
   const running=p.running||!!nativeSelection?.running;
   const nativeEnabled=!!input.application&&!!p.project&&!!p.provider&&(!userMode||!!input.nativeUserAgent);
-  useEffect(()=>{setNativeSelection(null);setNativeSession(undefined);setNativeNew(0);setNativeHistory(null);setNativeCommandError("");setNativeAttachments([]);setPageSelection(null);},[input.identity,p.project?.id,p.provider]);
+  const canSend = Boolean(p.project && p.provider && p.prompt.trim() &&
+    (!p.pending || (userMode && nativeEnabled)) && !nativeSubmitting && !marking && !clearingConversation &&
+    (!applicationConversation || applicationConversation.sessionId));
+  const composerScope=JSON.stringify([nativeEnabled,input.identity,p.project?.id,p.provider,applicationConversation?.revision]);
+  const currentComposerScope=useRef(composerScope);
+  currentComposerScope.current=composerScope;
+  useEffect(()=>()=>awaitingComposer.current?.cancel(),[composerScope]);
+  useEffect(()=>{setNativeSelection(null);setNativeSession(undefined);setNativeNew(0);setNativeHistory(null);setNativeCommandError("");setNativeAttachments([]);setPageSelection(null);},[input.identity,p.project?.id,p.provider,applicationConversation?.revision]);
   const sendDraft = async () => {
+    if (clearingConversation || (applicationConversation && !applicationConversation.sessionId)) return;
     setPanel("chat");
     if (!nativeEnabled) {p.actions.run(); return;}
     const receipts=p.attachments??[];
     if(receipts.some(file=>!file.path||!file.path.startsWith(`.localapp-attachments/${file.id}/`)||file.path.split("/").some(part=>part===".."||part==="."))){
       setNativeCommandError("附件缺少工作区路径，请移除后重新上传");return;
     }
-    if (nativeSubmitting || marking) return;
-    const port = nativeComposer.current;
-    if (!port) {setNativeCommandError("原生会话尚未就绪"); return;}
+    if (submittingDraft.current || nativeSubmitting || marking) return;
     const submitted = p.prompt + (pageSelection ? `\n[页面${pageSelection.image?"截图":"标记"}：${pageSelection.label}${pageSelection.image?"":"。可通过 get_current_page 获取元素位置与页面上下文"}]` : "");
+    submittingDraft.current=true;
     setNativeCommandError("");setNativeSubmitting(true);
+    let port: NativeComposerPort | null = null;
     try {
+      port = nativeComposer.current ?? await new Promise<NativeComposerPort>((resolve,reject)=>{
+        const finish=(result:NativeComposerPort|Error)=>{
+          clearTimeout(timer);
+          awaitingComposer.current=null;
+          if(result instanceof Error)reject(result);else resolve(result);
+        };
+        const timer=setTimeout(()=>finish(new Error("原生会话连接超时，请重试")),15000);
+        awaitingComposer.current={resolve:finish,cancel:()=>finish(new Error("会话已切换"))};
+      });
+      if(currentComposerScope.current!==composerScope||nativeComposer.current!==port)throw new Error("会话已切换");
       if(!userMode&&p.project)await activatePage?.(p.project.id);
+      if(currentComposerScope.current!==composerScope||nativeComposer.current!==port)throw new Error("会话已切换");
       await port.request("submit", submitted+receipts.map(file=>`\n用户上传文件：${JSON.stringify(file.name)}，工作区文件路径：${JSON.stringify(file.path)}`).join(""));
       if (nativeComposer.current === port) {p.actions.setPrompt("");setPageSelection(null);receipts.forEach(file=>p.actions.removeAttachment?.(file.id));}
     } catch (error) {
-      if (nativeComposer.current === port) setNativeCommandError(error instanceof Error ? error.message : String(error));
-    } finally {setNativeSubmitting(false);}
+      if(currentComposerScope.current===composerScope&&(!port||nativeComposer.current===port))setNativeCommandError(error instanceof Error ? error.message : String(error));
+    } finally {submittingDraft.current=false;setNativeSubmitting(false);}
   };
   const history=nativeEnabled&&nativeHistory?nativeHistory:p.sessions;
   const selectedSession=nativeEnabled&&nativeSelection?nativeSelection.sessionId:p.selectedSession;
@@ -148,15 +176,16 @@ return function AppDevelopmentDock(
     draft.current.style.height =
       Math.min(draft.current.scrollHeight, 160) + "px";
   }, [p.prompt]);
-  const conversationTitle = nativeSelection?.title || p.sessions.find(item => item.id === p.selectedSession)?.title || (p.selectedSession ? "未命名对话" : "新对话");
+  const conversationTitle = nativeSelection?.title || p.sessions.find(item => item.id === p.selectedSession)?.title ||
+    (applicationConversation ? "应用对话" : p.selectedSession ? "未命名对话" : "新对话");
   useEffect(() => {
     if (input.reveal) { setMinimized(false); setExpanded(true); setPanel("chat"); }
   }, [input.reveal]);
   useEffect(() => { if (input.minimize) setMinimized(true); }, [input.minimize]);
-  useEffect(() => { setPanel("chat"); }, [input.identity]);
+  useEffect(() => { setPanel("chat"); setHistoryOpen(false); }, [input.identity]);
   const switchIdentity = input.onIdentityChange ? (
     <Button variant="outline" size="sm" type="button" className="dock-identity"
-      disabled={running || p.pending || !!input.userConversation?.running || !!input.running || ["queued", "running"].includes(input.build?.status)}
+      disabled={running || p.pending || !!clearingConversation || !!input.userConversation?.running || !!input.running || ["queued", "running"].includes(input.build?.status)}
       aria-label="切换对话身份" title={userMode ? "切换为开发者模式" : "切换为用户模式"}
       onClick={() => input.onIdentityChange?.(userMode ? "developer" : "user")}>
       {userMode ? <UserRound size={15} /> : <Code2 size={15} />}
@@ -341,7 +370,7 @@ return function AppDevelopmentDock(
 
         <Button variant="unstyled" size="none"
           aria-label="上传文件"
-          disabled={(!nativeEnabled && running) || nativeSubmitting || p.pending || !p.project || (!nativeEnabled && !p.actions.upload)}
+          disabled={(!nativeEnabled && running) || nativeSubmitting || p.pending || !!clearingConversation || !p.project || (!nativeEnabled && !p.actions.upload)}
           onClick={() => attachmentInput.current?.click()}
         >
           <Plus size={20} />
@@ -354,7 +383,7 @@ return function AppDevelopmentDock(
             running && nativeEnabled ? "补充需求，当前任务完成后继续…" : userMode ? "向应用 AI 提问…" : p.project ? "描述你想修改的功能…" : "与 Agent 一起编辑应用…"
           }
           value={p.prompt}
-          disabled={(!nativeEnabled && running) || nativeSubmitting || !p.project}
+          disabled={(!nativeEnabled && running) || nativeSubmitting || !!clearingConversation || !p.project}
           onChange={(e) => p.actions.setPrompt(e.target.value)}
           onKeyDown={(e) => {
             if (
@@ -363,14 +392,14 @@ return function AppDevelopmentDock(
               !e.nativeEvent.isComposing
             ) {
               e.preventDefault();
-              if (p.prompt.trim() && p.provider && !p.pending && !nativeSubmitting && !marking) {
+              if (canSend) {
                 void sendDraft();
               }
             }
           }}
         />
         {switchIdentity}
-        <Select value={p.provider || undefined} disabled={running || nativeSubmitting || p.pending || !p.providers.length} onValueChange={p.actions.setProvider}>
+        <Select value={p.provider || undefined} disabled={running || nativeSubmitting || p.pending || !!clearingConversation || !p.providers.length} onValueChange={p.actions.setProvider}>
           <SelectTrigger className="dock-model-trigger" aria-label={userMode ? "对话模型" : "开发模型"}>
             <SelectValue placeholder="先配置模型" />
           </SelectTrigger>
@@ -402,9 +431,7 @@ return function AppDevelopmentDock(
             className="dock-send"
             title={running ? "排队发送，当前任务完成后处理" : "发送"}
             aria-label={userMode ? "发送对话消息" : "发送修改需求"}
-            disabled={
-              !p.project || !p.provider || !p.prompt.trim() || p.pending || nativeSubmitting || marking
-            }
+            disabled={!canSend}
             onClick={() => {
               void sendDraft();
             }}
@@ -433,7 +460,11 @@ return function AppDevelopmentDock(
           <Minus size={16} />
         </Button>
         {running && <LoaderCircle className="dock-spinner" size={15} />}
-        <DropdownMenu open={historyOpen} onOpenChange={setHistoryOpen}>
+        {applicationConversation ? <>
+          <span className="dock-title dock-title-text">{conversationTitle}</span>
+          <ClearConversationDialog disabled={!applicationConversation.sessionId || applicationConversation.clearing || running || nativeSubmitting || p.pending}
+            onClear={applicationConversation.onClear} />
+        </> : <DropdownMenu open={historyOpen} onOpenChange={setHistoryOpen}>
           <DropdownMenuTrigger asChild>
           <Button variant="unstyled" size="none"
             ref={historyTrigger}
@@ -441,7 +472,7 @@ return function AppDevelopmentDock(
             aria-label="切换历史对话"
             aria-haspopup="menu"
             aria-expanded={historyOpen}
-            disabled={running || p.pending || (!p.project && !input.onIdentityChange)}
+            disabled={running || nativeSubmitting || p.pending || (!p.project && !input.onIdentityChange)}
           >
             <span className="dock-title-text">{conversationTitle}</span>
             <ChevronDown size={14} />
@@ -457,8 +488,17 @@ return function AppDevelopmentDock(
               <DropdownMenuRadioGroup value={selectedSession || "new"}>
               <DropdownMenuRadioItem asChild value="new"><Button variant="unstyled" size="none"
                 onClick={() => {
+                  if(submittingDraft.current)return;
+                  if(nativeEnabled){
+                    if(userMode)syncedNativeUserSession.current=null;
+                    setNativeSession(undefined);setNativeSelection(null);setNativeAttachments([]);setNativeCommandError("");
+                    const port=nativeComposer.current;
+                    if(port)void port.newSession().catch(error=>{
+                      if(nativeComposer.current===port)setNativeCommandError(error.message);
+                    });
+                    else setNativeNew(value=>value+1);
+                  }
                   p.actions.newSession();
-                  if(nativeEnabled){setNativeSession(undefined);setNativeNew(value=>value+1);}
                   setPanel("chat");
                   setHistoryOpen(false);
                   historyTrigger.current?.focus();
@@ -478,8 +518,13 @@ return function AppDevelopmentDock(
                 .map((session) => (
                   <DropdownMenuRadioItem key={session.id} asChild value={session.id}><Button variant="unstyled" size="none"
                     onClick={() => {
-                      p.actions.selectSession(session.id);
-                      if(nativeEnabled)setNativeSession(session.id);
+                      if(submittingDraft.current)return;
+                      // The native user frame confirms the selection before loading its history.
+                      if (!nativeEnabled || !userMode) p.actions.selectSession(session.id);
+                      if(nativeEnabled){
+                        setNativeSession(session.id);
+                        setNativeSessionRevision(value=>value+1);
+                      }
                       setPanel("chat");
                       setHistoryOpen(false);
                       historyTrigger.current?.focus();
@@ -495,7 +540,7 @@ return function AppDevelopmentDock(
               </DropdownMenuRadioGroup>
               {!history.length && <p>暂无历史对话</p>}
             </DropdownMenuContent>
-        </DropdownMenu>
+        </DropdownMenu>}
         {userMode && <a href={`/my/agent?${new URLSearchParams({ appId: `${p.application?.owner}/${p.application?.name}` })}`}
           title="应用 Agent 设置" aria-label="应用 Agent 设置"><Settings size={17} /></a>}
         {!userMode && p.project && <DevelopmentAgentSettings projectId={p.project.id} />}
@@ -576,18 +621,34 @@ return function AppDevelopmentDock(
               </div>
             )}
             {nativeEnabled && <div style={{height:"100%", minHeight:0, ...(panel!=="chat"?{display:"none"}:{})}}> <NativeConversationFrame
+                key={applicationConversation?.revision}
                 {...(userMode?{identity:"user" as const,applicationId:input.nativeUserAgent!.appId,agent:input.nativeUserAgent!}:{identity:"developer" as const,projectId:p.project!.id})}
                 onAttachments={setNativeAttachments}
-                onComposerReady={port=>{nativeComposer.current=port;p.actions.nativeComposerReady?.(port);}}
-                providerId={p.provider} sessionId={nativeSession??p.selectedSession} newSession={nativeNew}
-                onCatalog={rows=>setNativeHistory(rows.map(row=>({id:row.id,title:row.title,pinned:row.pinned,createdAt:new Date(row.updatedAt).toISOString()})))}
+                onComposerReady={port=>{
+                  nativeComposer.current=port;
+                  if(port)awaitingComposer.current?.resolve(port);
+                  p.actions.nativeComposerReady?.(port);
+                }}
+                providerId={p.provider} sessionId={applicationConversation
+                  ? applicationConversation.hasHistory ? applicationConversation.sessionId : undefined : nativeSession??p.selectedSession}
+                sessionRevision={nativeSessionRevision} newSession={nativeNew}
+                onNavigationError={setNativeCommandError}
+                onCatalog={applicationConversation ? undefined : rows=>setNativeHistory(rows.map(row=>({id:row.id,title:row.title,pinned:row.pinned,createdAt:new Date(row.updatedAt).toISOString()})))}
                 onSelection={selection=>{
+                  if (applicationConversation?.sessionId && selection && selection.sessionId !== applicationConversation.sessionId) return;
                   if(!userMode&&selection&&(selection.running!==Boolean(nativeSelection?.running)||(selection.running&&selection.sessionId!==nativeSelection?.sessionId)))p.actions.nativeActivity?.(selection.sessionId,selection.running);
                   setNativeSelection(selection);
                   if(selection?.sessionId!==nativeSelection?.sessionId)setNativeAttachments([]);
                   if(selection){
+                    applicationConversation?.onSelect(selection.sessionId);
                     setNativeSession(selection.sessionId);
-                    if(!selection.running&&(selection.sessionId!==p.selectedSession||nativeSelection?.running))p.actions.selectSession(selection.sessionId);
+                    if(userMode){
+                      if(selection.running&&!submittingDraft.current)return;
+                      const synced=syncedNativeUserSession.current;
+                      syncedNativeUserSession.current={scope:composerScope,id:selection.sessionId};
+                      // Preparing the native prompt connects the SDK to this session.
+                      if(!submittingDraft.current&&(synced?.scope!==composerScope||synced.id!==selection.sessionId))p.actions.selectSession(selection.sessionId);
+                    }else if(!selection.running&&(selection.sessionId!==p.selectedSession||nativeSelection?.running))p.actions.selectSession(selection.sessionId);
                   }
                 }}
               /></div>}

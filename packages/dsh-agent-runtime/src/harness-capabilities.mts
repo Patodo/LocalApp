@@ -177,8 +177,8 @@ class ApplicationSandbox extends LocalSandboxProvider {
     throw new Error("This Server has no runner that isolates application file reads; terminal and workflow execution are unavailable");
   }
 }
-export async function mountHarnessCapabilities(ctx: Context, root: string, capabilities: AgentCapability[], mcpServers: AgentSettings["mcpServers"], skills: string[] = [], pythonEnvironment?: PythonEnvironment, development?: { llmModel?: string; dshRoute?: string; workspaceRoot?: string; dataRoot?: string; networkBlocked?: boolean; localTestPorts?: number[]; readDirectories?: string[]; publicSkillsRoot?: string }) {
-  const workspace = development?.workspaceRoot ?? path.join(root, "workspace");
+export async function mountHarnessCapabilities(ctx: Context, root: string, capabilities: AgentCapability[], mcpServers: AgentSettings["mcpServers"], skills: string[] = [], pythonEnvironment?: PythonEnvironment, development?: { llmModel?: string; dshRoute?: string; workspaceRoot?: string; applicationWorkspaceRoot?: string; dataRoot?: string; networkBlocked?: boolean; localTestPorts?: number[]; readDirectories?: string[]; publicSkillsRoot?: string }) {
+  const workspace = development?.workspaceRoot ?? development?.applicationWorkspaceRoot ?? path.join(root, "workspace");
   fs.mkdirSync(workspace, { recursive: true, mode: 0o700 });
   const mount = async (name: string, config: unknown = {}) => {
     const namespace = plugins[name] as { default?: Plugin };

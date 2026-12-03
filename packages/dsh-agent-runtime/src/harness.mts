@@ -10,7 +10,7 @@ import { mountHarnessCapabilities, mountApplicationFileSystem } from "./harness-
 import type { AgentCapability, AgentSettings, AgentProvider } from "@localapp/dsh-agent-settings/settings";
 import { randomUUID } from "node:crypto";
 import { Context } from "@deepseek-ai/cordis";
-import AgentRegistry, { type AgentHandle } from "@deepseek-ai/dsh-agent";
+import type { AgentHandle } from "@deepseek-ai/dsh-agent";
 import AgentLoop from "@deepseek-ai/dsh-agent-loop";
 import LlmRuntime, { createUserMessage, type Message } from "@deepseek-ai/dsh-llm";
 import SessionTitle, { foldSessionTitle, fallbackSessionTitle } from "@deepseek-ai/dsh-session-title";
@@ -20,6 +20,7 @@ import SessionProjections from "@deepseek-ai/dsh-session-projection";
 import SystemPrompt from "@deepseek-ai/dsh-system-prompt";
 import ToolRuntime from "@deepseek-ai/dsh-tools";
 import { LocalAppLlmAdapter } from "./llm-adapter.mjs";
+import { NativeAgentRegistry } from "./native-agent-registry.mjs";
 
 
 export interface HarnessInput {
@@ -65,16 +66,27 @@ export class DeepSeekHarness {
   private readonly ctx = new Context();
   private disposed = false;
   isRunning(): boolean { if (this.disposed) return false; return [...this.conversations.values()].some(value => value.busy) || this.ctx.agents.list().some(agent => agent.status === "running"); }
+  assertApplicationSession(sessionId: string): void {
+    if (this.config.applicationSessionId !== undefined && sessionId !== this.config.applicationSessionId) {
+      throw new Error("应用对话不存在或已清空");
+    }
+  }
+  private get workspaceDirectory() {
+    const { root, workspaceRoot, applicationWorkspaceRoot } = this.config;
+    return workspaceRoot ?? applicationWorkspaceRoot ?? (root && path.join(root, "workspace"));
+  }
   private nativeReady?: Promise<Awaited<ReturnType<typeof import("./native-session.mjs").mountNativeSessions>>>;
   private readonly nativeSessions=new Set<string>();
   async nativeApi() {
     if (!this.config.root || !this.config.ownerId) throw new Error("Native API requires an authenticated application runtime");
     return this.nativeReady ??= (async () => {
       await this.ready;
-      const workspaceRoot = this.config.workspaceRoot ?? path.join(this.config.root!, "workspace");
+      const workspaceRoot = this.workspaceDirectory!;
       if (!this.ctx.get("fs")) await mountApplicationFileSystem(this.ctx, workspaceRoot);
       const { mountNativeSessions } = await import("./native-session.mjs");
       return mountNativeSessions(this.ctx, { userId: this.config.ownerId!, root: this.config.root!, workspaceRoot, trustedHosts: this.config.publicUrl ? [new URL(this.config.publicUrl).host] : [], model: this.config.llmModel, provider:this.config.dshRoute, fileReferences: this.config.capabilities?.includes("files") ?? false,
+        applicationSessionId: this.config.applicationSessionId,
+        hasApplicationClient: sessionId => this.conversations.has(sessionId) || Boolean(this.watchers.get(sessionId)?.size),
         onPrompt:async sessionId=>{
           if(this.conversations.get(sessionId)?.busy)throw new Error("Agent session is already running through the application transport");
           const release = await this.config.onNativePrompt?.(sessionId);
@@ -86,6 +98,7 @@ export class DeepSeekHarness {
   private readonly conversations = new Map<string, Conversation>();
   private readonly nativeApplications = new Map<string, { userId: string; application: HarnessInput; agent: AgentHandle["agent"]; registrations: Array<() => void>; emit?: (event: unknown) => void }>();
   async bindNativeApplication(userId: string, input: HarnessInput) {
+    this.assertApplicationSession(input.sessionId);
     await this.ready;
     if (userId !== this.config.ownerId) throw new Error("Application runtime belongs to another user");
     const agent = this.ctx.agents.get(SessionId(input.sessionId));
@@ -120,7 +133,7 @@ export class DeepSeekHarness {
       const checks: EnvironmentCheck[] = [{ id: "terminal", name: "终端执行", status: enabled ? "ready" : "blocked", detail: enabled ? "已在当前用户和应用中开启。" : "请先在 Agent 页签开启终端执行，并确保 bash 工具未关闭。", required: true }];
       if (!enabled || !this.config.root) return summarizeEnvironment("", selected, checks);
       try {
-        const spec = this.ctx.shell.resolve({ command: environmentProbe(this.config.pythonEnvironment?.executable), workdir: this.config.workspaceRoot ?? path.join(this.config.root, "workspace"), timeoutMs: 60_000, stdoutMaxBytes: 32_768 });
+        const spec = this.ctx.shell.resolve({ command: environmentProbe(this.config.pythonEnvironment?.executable), workdir: this.workspaceDirectory, timeoutMs: 60_000, stdoutMaxBytes: 32_768 });
         const execution = await this.ctx.shell.execute(spec);
         const output = await execution.result();
         const ok = output.exitCode === 0 && !output.timedOut && !output.sandbox?.denied;
@@ -144,7 +157,10 @@ export class DeepSeekHarness {
   }
   toolCatalog() { return this.ctx.tools.schemas().map(({ name, description }) => ({ name, description })); }
 
-  constructor(private readonly config: { llmApiKey: string; llmBaseUrl: string; llmModel: string } & { root?: string; publicUrl?: string; capabilities?: AgentCapability[]; mcpServers?: AgentSettings["mcpServers"]; protocol?: AgentProvider["protocol"]; dshRoute?: string; dshProfile?: Record<string,unknown>; ownerId?: string; skills?: string[]; disabledTools?: string[]; pythonEnvironment?: PythonEnvironment; workspaceRoot?: string; autoSessionTitles?: boolean; dataRoot?: string; networkBlocked?: boolean; localTestPorts?: number[]; readDirectories?: string[]; publicSkillsRoot?: string; applicationPrompt?: string; applicationTools?: ApplicationTool[]; onNativeAgentDisposed?: (sessionId: string) => void; onNativePrompt?: (sessionId: string) => (() => void) | Promise<() => void>; onNativeAgentStatus?: (sessionId: string, status: "idle" | "running") => void }) {
+  constructor(private readonly config: { llmApiKey: string; llmBaseUrl: string; llmModel: string } & { root?: string; publicUrl?: string; capabilities?: AgentCapability[]; mcpServers?: AgentSettings["mcpServers"]; protocol?: AgentProvider["protocol"]; dshRoute?: string; dshProfile?: Record<string,unknown>; ownerId?: string; skills?: string[]; disabledTools?: string[]; pythonEnvironment?: PythonEnvironment; workspaceRoot?: string; applicationWorkspaceRoot?: string; applicationSessionId?: string; autoSessionTitles?: boolean; dataRoot?: string; networkBlocked?: boolean; localTestPorts?: number[]; readDirectories?: string[]; publicSkillsRoot?: string; applicationPrompt?: string; applicationTools?: ApplicationTool[]; onNativeAgentDisposed?: (sessionId: string) => void; onNativePrompt?: (sessionId: string) => (() => void) | Promise<() => void>; onNativeAgentStatus?: (sessionId: string, status: "idle" | "running") => void }) {
+    if (config.applicationSessionId !== undefined && (!config.root || !config.ownerId || !/^[a-zA-Z0-9_-]{1,128}$/.test(config.applicationSessionId))) {
+      throw new Error("Invalid application conversation configuration");
+    }
     this.ready = (async () => {
       await this.ctx.plugin(resolveDeepSeekPlugin(LlmRuntime));
       await this.ctx.plugin(resolveDeepSeekPlugin(SessionRegistry));
@@ -152,9 +168,14 @@ export class DeepSeekHarness {
       if (config.root) await this.ctx.plugin(resolveDeepSeekPlugin(SessionPersistence), { root: path.join(config.root, "sessions"), compression: "none" });
       await this.ctx.plugin(resolveDeepSeekPlugin(SystemPrompt), { includeHarnessIdentity: false, includeRuntimeContext: !!config.root });
       await this.ctx.plugin(resolveDeepSeekPlugin(ToolRuntime), { mode: "native" });
-      await this.ctx.plugin(resolveDeepSeekPlugin(AgentRegistry));
+      await this.ctx.plugin(NativeAgentRegistry);
       if (config.onNativeAgentStatus) this.ctx.on("agent/status", ({ agent, status }) => { if (this.nativeSessions.has(agent.session.id)) config.onNativeAgentStatus!(agent.session.id, status); });
-      if (config.onNativeAgentDisposed) this.ctx.on("agent/disposed", ({ agent }) => config.onNativeAgentDisposed!(agent.session.id));
+      this.ctx.on("agent/disposed", ({ agent }) => {
+        const sessionId = agent.session.id;
+        if (this.nativeApplications.get(sessionId)?.agent === agent) this.nativeApplications.delete(sessionId);
+        this.nativeSessions.delete(sessionId);
+        config.onNativeAgentDisposed?.(sessionId);
+      });
       await this.ctx.plugin(resolveDeepSeekPlugin(AgentLoop), { agents: [], maxParallelToolCalls: 1 });
       if (config.dshProfile || config.protocol && config.protocol !== "openai-completions") {
         this.ctx.provide("credentials", { resolve: async () => ({ value: config.llmApiKey }), readRecord: async () => undefined, listRecords: async () => [] });
@@ -252,6 +273,7 @@ export class DeepSeekHarness {
   }
 
   async run(userId: string, input: HarnessInput, emit: (event: unknown) => void, signal: AbortSignal) {
+    this.assertApplicationSession(input.sessionId);
     await this.ready;
     if (signal.aborted) return;
     let conversation = this.conversations.get(input.sessionId);
@@ -260,12 +282,16 @@ export class DeepSeekHarness {
     let liveAgent=this.ctx.agents.get(SessionId(input.sessionId));
     if(liveAgent?.status==="running")throw new Error("Agent session is already running");
     if (!conversation) {
-      if (this.conversations.size + this.creating.size >= 100 || [...this.conversations.values()].filter((c) => c.userId === userId).length >= 10) throw new Error("Too many agent sessions");
+      if (this.config.applicationSessionId === undefined && (this.conversations.size + this.creating.size >= 100 || [...this.conversations.values()].filter((c) => c.userId === userId).length >= 10)) throw new Error("Too many agent sessions");
       this.creating.add(input.sessionId);
       try {
         const options = { agentOptions: { provider: this.config.dshRoute??"localapp", model: this.config.llmModel }, signal };
         const stored = this.config.root && await this.ctx.sessionPersistence.stat(SessionId(input.sessionId));
-        if (!liveAgent && stored && this.nativeReady) {
+        if (!liveAgent && this.config.applicationSessionId !== undefined) {
+          const native = await this.nativeApi();
+          await native.gateway.invoke({ namespace: "session", method: "create", args: { request: { sessionId: input.sessionId } } });
+          liveAgent = await native.resolveAgent(input.sessionId);
+        } else if (!liveAgent && stored && this.nativeReady) {
           // A native follower may already be promoting this cold session.
           // Reuse the controller's deduplicated resume rather than opening
           // another persistence writer through the compatibility transport.
@@ -276,7 +302,7 @@ export class DeepSeekHarness {
         // the controller's Agent when this compatibility record expires.
         const handle = liveAgent ? {agent:liveAgent,dispose:async()=>{}} : stored
           ? await this.ctx.agents.resume({ ...options, resumeSessionId: SessionId(input.sessionId) })
-          : await this.ctx.agents.create({ ...options, sessionId: SessionId(input.sessionId), ...(this.config.root ? { meta: { cwd: this.config.workspaceRoot ?? path.join(this.config.root, "workspace") } } : {}) });
+          : await this.ctx.agents.create({ ...options, sessionId: SessionId(input.sessionId), ...(this.config.root ? { meta: { cwd: this.workspaceDirectory } } : {}) });
         conversation = { userId, handle, registrations: [], busy: false, touched: Date.now() };
         this.conversations.set(input.sessionId, conversation);
       } finally { this.creating.delete(input.sessionId); }
@@ -362,6 +388,7 @@ export class DeepSeekHarness {
   }
 
   subscribe(sessionId: string, emit: (event: unknown) => void) {
+    this.assertApplicationSession(sessionId);
     const listeners = this.watchers.get(sessionId) ?? new Set();
     if (listeners.size >= 5 || !this.watchers.has(sessionId) && this.watchers.size >= 20) throw new Error("Too many Agent event connections");
     listeners.add(emit); this.watchers.set(sessionId, listeners);
@@ -369,6 +396,7 @@ export class DeepSeekHarness {
   }
 
   cancel(userId: string, sessionId: string) {
+    this.assertApplicationSession(sessionId);
     const conversation = this.conversations.get(sessionId);
     if (!conversation || conversation.userId !== userId) return false;
     conversation.handle.agent.cancel({ kind: "user" });
@@ -376,6 +404,7 @@ export class DeepSeekHarness {
   }
 
   private async restoreScheduledSession(id: string) {
+    this.assertApplicationSession(id);
     const live = this.ctx.agents.get(SessionId(id));
     if (live) return live;
     if (this.creating.has(id)) throw new Error("Conversation is being opened");
@@ -393,7 +422,8 @@ export class DeepSeekHarness {
     await this.ready;
     if (!this.config.root) return [];
     const stored = await this.ctx.sessionPersistence.list();
-    return Promise.all(stored.map(async (snapshot) => {
+    const visible = this.config.applicationSessionId === undefined ? stored : stored.filter(snapshot => snapshot.header.id === this.config.applicationSessionId);
+    return Promise.all(visible.map(async (snapshot) => {
       const handle = await this.ctx.sessionPersistence.open(snapshot.header.id, "read");
       try {
         const { events } = await handle.read();
@@ -406,6 +436,7 @@ export class DeepSeekHarness {
   }
 
   async history(sessionId: string) {
+    this.assertApplicationSession(sessionId);
     await this.ready;
     const live = this.ctx.agents.get(SessionId(sessionId));
     if (live) return browserMessages(live.session.deriveMessages());

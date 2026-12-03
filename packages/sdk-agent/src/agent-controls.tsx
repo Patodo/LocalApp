@@ -24,10 +24,12 @@ export function AgentControls({ agent }: { agent: HarnessAgent | null }) {
       <select aria-label="模型供应商" value={agent?.providerId ?? ""} disabled={!agent || agent.state.isStreaming} onChange={(e) => { if (agent) { agent.providerId = e.target.value; agent.newSession(); agent.startBackgroundEvents(); act(agent.listSessions().then(setSessions)); render((n) => n + 1); } }}>
         <option value="">选择模型</option>{providers.map((p) => <option key={p.id} value={p.id}>{p.name} · {p.model}</option>)}
       </select>
-      <button type="button" disabled={!agent || agent.state.isStreaming} onClick={() => agent?.newSession()}>新对话</button>
-      <select aria-label="历史对话" value="" disabled={!agent || agent.state.isStreaming} onChange={(e) => { if (agent && e.target.value) act(agent.selectSession(e.target.value)); }}>
-        <option value="">历史对话</option>{sessions.map((session) => <option key={session.id} value={session.id}>{new Date(session.createdAt).toLocaleString()} · {session.id.slice(0, 8)}</option>)}
-      </select>
+      {agent?.appId === "platform" && <>
+        <button type="button" disabled={agent.state.isStreaming} onClick={() => agent.newSession()}>新对话</button>
+        <select aria-label="历史对话" value="" disabled={agent.state.isStreaming} onChange={(e) => { if (e.target.value) act(agent.selectSession(e.target.value)); }}>
+          <option value="">历史对话</option>{sessions.map((session) => <option key={session.id} value={session.id}>{new Date(session.createdAt).toLocaleString()} · {session.id.slice(0, 8)}</option>)}
+        </select>
+      </>}
       {agent?.state.isStreaming && <button type="button" onClick={() => agent.abort()}>停止</button>}
     </div>
     {error && <p role="alert">{error}</p>}

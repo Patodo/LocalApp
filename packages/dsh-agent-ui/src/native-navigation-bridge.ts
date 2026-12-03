@@ -2,45 +2,90 @@ import type { ISessions, SessionTarget } from "@deepseek-ai/dsh-api-session-cont
 import type { UiWorkspace } from "@deepseek-ai/dsh-client-ui-workspace/client";
 import type { IWorkspaces } from "@deepseek-ai/dsh-api-workspace-controller/client";
 
+const nativeId = /^[a-zA-Z0-9_-]{1,128}$/;
+type CreateResult = { sessionId: string } | { error: string };
+
 /** Synchronize the application shell with scoped native navigation services. */
 export function installNativeNavigationBridge(
-  sessions: Pick<ISessions, "list">,
-  navigation: Pick<UiWorkspace, "openSession" | "startSession">,
-  workspaces?:Pick<IWorkspaces,"list"> & Partial<Pick<IWorkspaces,"initializeDefault">>,
+  sessions: Pick<ISessions, "list" | "create">,
+  navigation: Pick<UiWorkspace, "openSession">,
+  workspaces?: Pick<IWorkspaces, "list" | "initializeDefault">,
+  beginNavigation?: () => void,
 ): () => void {
   if (window.parent === window) return () => {};
-  let disposed = false;
+  const lifetime = new AbortController();
   let previous = "";
   let previousCatalog = "";
   let pendingSelection: string | undefined;
   let creating = false;
+  let creatingRequest: string | undefined;
   let navigationGeneration = 0;
-  const startSession = async () => {
-    if (creating || disposed) return;
-    if (!workspaces) { navigation.startSession(); return; }
+  const createdSessions = new Map<string, string>();
+  const openSession = (sessionId: SessionTarget) => {
+    beginNavigation?.();
+    navigation.openSession(sessionId);
+  };
+  const reply = (requestId: string | undefined, result: CreateResult) => {
+    if (lifetime.signal.aborted) return;
+    if (requestId !== undefined) {
+      window.parent.postMessage({ type: "localapp:native-navigation-result", requestId, ...result }, window.location.origin);
+    } else if ("error" in result) {
+      window.parent.postMessage({ type: "localapp:native-navigation-error", error: result.error }, window.location.origin);
+    }
+  };
+  const startSession = async (requestId: string | undefined) => {
+    if (lifetime.signal.aborted) return;
+    const existing = requestId === undefined ? undefined : createdSessions.get(requestId);
+    if (existing !== undefined) {
+      reply(requestId, { sessionId: existing });
+      return;
+    }
+    if (creating) {
+      if (requestId !== creatingRequest) reply(requestId, { error: "正在创建应用对话" });
+      return;
+    }
+    pendingSelection = undefined;
     creating = true;
+    creatingRequest = requestId;
     const generation = ++navigationGeneration;
     try {
       // The application host owns the default workspace; never ask users to
       // browse the server filesystem from the floating conversation entry.
-      const workspace = await workspaces?.initializeDefault?.();
-      if (disposed || generation !== navigationGeneration) return;
-      const workspaceId = workspace?.workspaceId ?? workspaces?.list.getSnapshot().items[0]?.workspaceId;
-      if (!workspaceId) throw new Error("应用工作区尚未就绪");
-      navigation.startSession(workspaceId);
+      const workspace = await workspaces?.initializeDefault(lifetime.signal);
+      if (lifetime.signal.aborted || generation !== navigationGeneration) return;
+      const workspaceId = workspace?.workspaceId;
+      if (workspaces && !workspaceId) throw new Error("应用工作区尚未就绪");
+      // The UI helper startSession returns void and handles RPC errors inside
+      // the iframe. Use the underlying service so the enclosing composer gets
+      // both the exact session ID and any refusal from the Server.
+      const sessionId = await sessions.create(workspaceId === undefined ? undefined : { workspaceId });
+      if (lifetime.signal.aborted || generation !== navigationGeneration) return;
+      openSession(sessionId);
+      publish();
+      if (requestId !== undefined) {
+        createdSessions.set(requestId, sessionId);
+        if (createdSessions.size > 32) createdSessions.delete(createdSessions.keys().next().value!);
+      }
+      reply(requestId, { sessionId });
     } catch (error) {
-      if (!disposed) window.parent.postMessage({type:"localapp:native-navigation-error", error:error instanceof Error ? error.message : "无法创建应用对话"}, window.location.origin);
+      if (generation === navigationGeneration) {
+        reply(requestId, { error: error instanceof Error ? error.message : "无法创建应用对话" });
+      }
     } finally {
       creating = false;
+      creatingRequest = undefined;
     }
   };
   const publish = () => {
-    if (disposed) return;
-    const snapshot = sessions.list.getSnapshot();
+    if (lifetime.signal.aborted) return;
+    let snapshot = sessions.list.getSnapshot();
     if (pendingSelection && snapshot.byId[pendingSelection as keyof typeof snapshot.byId]) {
       const target = pendingSelection;
       pendingSelection = undefined;
-      navigation.openSession(target as SessionTarget);
+      openSession(target as SessionTarget);
+      // Opening can synchronously notify list subscribers. Do not subsequently
+      // publish the snapshot from before the newly selected session was retained.
+      snapshot = sessions.list.getSnapshot();
     }
     const rows = Object.values(snapshot.byId);
     const workspace=workspaces?.list.getSnapshot();
@@ -63,18 +108,18 @@ export function installNativeNavigationBridge(
   const receive = (event: MessageEvent) => {
     if (event.source !== window.parent || event.origin !== window.location.origin) return;
     const data = event.data;
-    if (data?.type === "localapp:native-select" && typeof data.sessionId === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(data.sessionId)) {
+    if (data?.type === "localapp:native-select" && typeof data.sessionId === "string" && nativeId.test(data.sessionId)) {
       // Restore requests may arrive before the initial catalog. Open only after
       // the scoped native service has confirmed that the session exists.
       navigationGeneration++;
       pendingSelection = data.sessionId;
       if (sessions.list.getSnapshot().byId[data.sessionId]) {
         pendingSelection = undefined;
-        navigation.openSession(data.sessionId as SessionTarget);
+        openSession(data.sessionId as SessionTarget);
       }
     } else if (data?.type === "localapp:native-new-session") {
-      pendingSelection = undefined;
-      void startSession();
+      if (data.requestId !== undefined && (typeof data.requestId !== "string" || !nativeId.test(data.requestId))) return;
+      void startSession(data.requestId);
     } else if (data?.type === "localapp:native-selection-request") {
       previous = "";
       previousCatalog = "";
@@ -86,7 +131,7 @@ export function installNativeNavigationBridge(
   window.addEventListener("message", receive);
   publish();
   return () => {
-    disposed = true;
+    lifetime.abort();
     pendingSelection = undefined;
     unsubscribe();
     unsubscribeWorkspace?.();

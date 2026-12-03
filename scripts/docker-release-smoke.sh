@@ -43,6 +43,19 @@ docker exec "${server_container}" node --input-type=module --eval "${health_chec
 
 docker exec "${server_container}" localapp --version | grep -Fq "${version_output}"
 
+docker exec -i "${server_container}" python3 -I - <<'PY'
+from io import BytesIO
+from pypdf import PdfReader
+from reportlab.pdfgen.canvas import Canvas
+
+receipt = BytesIO()
+canvas = Canvas(receipt)
+canvas.drawString(72, 720, "LocalApp Test Receipt")
+canvas.save()
+receipt.seek(0)
+assert "LocalApp Test Receipt" in PdfReader(receipt).pages[0].extract_text()
+PY
+
 if docker exec "${server_container}" sh -c \
   "find /app /usr/local/lib/node_modules/@patodo/localapp -type f \( -name 'localapp-cli-*' -o -name '*.msi' -o -name '*-setup.exe' \) -print -quit" \
   | grep -q .; then

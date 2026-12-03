@@ -9,6 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { DshDiff, DshMarkdown, DshTerminal } from "./dsh-view";
 import { NativeConversationFrame } from "./native-conversation-frame";
+import { ClearConversationDialog } from "./clear-conversation-dialog";
 import { lazy, Suspense } from "react";
 const LazyDevelopmentAgentSettings = lazy(() => import("./development-agent-settings").then(module => ({ default: module.DevelopmentAgentSettings })));
 const DevelopmentAgentSettings = (props: {projectId: string}) => <Suspense fallback={null}><LazyDevelopmentAgentSettings {...props} /></Suspense>;
@@ -19,5 +20,5 @@ export const AppDevelopmentDock = createConversationDock({
   activatePage:activatePageContext,
   Button, Textarea, Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
   DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuItem,
-  DshDiff, DshMarkdown, DshTerminal, NativeConversationFrame, DevelopmentAgentSettings,
+  DshDiff, DshMarkdown, DshTerminal, NativeConversationFrame, DevelopmentAgentSettings, ClearConversationDialog,
 });

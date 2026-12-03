@@ -49,3 +49,104 @@ it("counts concurrent native creation before agents become available", async () 
     expect(results.filter(result => result.status === "rejected")).toHaveLength(5);
   } finally { await harness.close(); await fs.rm(root, { recursive: true, force: true }); }
 });
+
+it("reopens saved native history after releasing a closed idle view at capacity", async () => {
+  const parent = path.resolve(import.meta.dirname, "../../../../../tmp/dsh-native-create");
+  await fs.mkdir(parent, { recursive: true });
+  const root = await fs.mkdtemp(path.join(parent, "reuse-"));
+  const harness = new DeepSeekHarness({ ownerId: "owner", root, llmApiKey: "test-key", llmBaseUrl: "http://model.test/v1", llmModel: "test-model", capabilities: [] });
+  const cleanup: Array<() => void | Promise<void>> = [];
+  try {
+    const { gateway } = await harness.nativeApi();
+    const invoke = (method: string, request: object) => gateway.invoke({ namespace: "session", method, args: { request } });
+    const list = async () => (await gateway.invoke({ namespace: "session", method: "list", args: { _request: {} } }) as {
+      items: Array<{ sessionId: string; agentAvailable: boolean }>;
+    }).items;
+    const openView = async (sessionId: string) => {
+      const controller = new AbortController();
+      const stream = await gateway.stream({ namespace: "session", method: "follow", args: { request: { address: { kind: "session", sessionId } } }, signal: controller.signal });
+      const iterator = stream[Symbol.asyncIterator]();
+      const close = async () => { controller.abort(); await iterator.return?.(); };
+      cleanup.push(close);
+      const opening = await iterator.next();
+      expect(opening.value).toMatchObject({ type: "snapshot" });
+      return { opening: opening.value, close };
+    };
+
+    for (let index = 0; index < 10; index++) await invoke("create", { sessionId: `retained-${index}` });
+    const open = await openView("retained-0");
+    const watched = await openView("retained-1");
+    cleanup.push(harness.subscribe("retained-1", () => {}));
+    await watched.close();
+    const closed = await openView("retained-2");
+    await invoke("rename", { sessionId: "retained-2", title: "报销凭证历史" });
+    await closed.close();
+
+    await expect(invoke("create", { sessionId: "capacity-reused" })).resolves.toEqual({ sessionId: "capacity-reused" });
+    const after = await list();
+    expect(after.filter(item => item.agentAvailable)).toHaveLength(10);
+    expect(after).toEqual(expect.arrayContaining([
+      expect.objectContaining({ sessionId: "retained-0", agentAvailable: true }),
+      expect.objectContaining({ sessionId: "retained-1", agentAvailable: true }),
+      expect.objectContaining({ sessionId: "retained-2", agentAvailable: false }),
+    ]));
+
+    await open.close();
+    await invoke("create", { sessionId: "retained-2" });
+    const reopened = await openView("retained-2");
+    expect(JSON.stringify(reopened.opening)).toContain("报销凭证历史");
+    expect((await list()).filter(item => item.agentAvailable)).toHaveLength(10);
+  } finally {
+    for (const close of cleanup.reverse()) await close();
+    await harness.close();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+it("opens only the current application conversation and resumes it when the runtime changes", async () => {
+  const parent = path.resolve(import.meta.dirname, "../../../../../tmp/dsh-native-create");
+  await fs.mkdir(parent, { recursive: true });
+  const directory = await fs.mkdtemp(path.join(parent, "application-conversation-"));
+  const workspace = path.join(directory, "workspace");
+  const config = {
+    ownerId: "owner", root: path.join(directory, "current"), applicationSessionId: "current-session", applicationWorkspaceRoot: workspace,
+    llmApiKey: "test-key", llmBaseUrl: "http://model.test/v1", llmModel: "test-model", capabilities: [],
+  };
+  let harness: DeepSeekHarness | undefined;
+  try {
+    harness = new DeepSeekHarness({ ...config, root: path.join(directory, "previous"), applicationSessionId: "old-session" });
+    const previous = await harness.nativeApi();
+    await previous.gateway.invoke({ namespace: "session", method: "create", args: { request: {} } });
+    await previous.gateway.invoke({ namespace: "session", method: "rename", args: { request: { sessionId: "old-session", title: "旧会话" } } });
+    await harness.close();
+
+    harness = new DeepSeekHarness(config);
+    const native = await harness.nativeApi();
+    const invoke = (method: string, request: object) => native.gateway.invoke({ namespace: "session", method, args: { request } });
+    const defaultWorkspace = await native.gateway.invoke({ namespace: "workspace", method: "initializeDefault", args: {} });
+    expect(defaultWorkspace).toMatchObject({ workspace: { path: workspace } });
+    const created = await Promise.all(Array.from({ length: 12 }, (_, index) => invoke("create", index % 2 ? { sessionId: "current-session" } : {})));
+    expect(created).toEqual(Array.from({ length: 12 }, () => ({ sessionId: "current-session" })));
+    expect(await harness.listSessions()).toEqual([expect.objectContaining({ id: "current-session" })]);
+    expect(await invoke("search", { query: "旧会话" })).toEqual({ items: [], hasMore: false });
+    await expect(invoke("create", { sessionId: "old-session" })).rejects.toThrow("已清空");
+    await expect(invoke("fork", { sessionId: "current-session" })).rejects.toThrow("不能创建分支");
+    await expect(invoke("prompt", { sessionId: "old-session", requestId: "stale", content: [{ type: "text", text: "旧对话请求" }], mode: "queue" })).rejects.toThrow("已清空");
+    await expect(invoke("page", { address: { kind: "session", sessionId: "old-session" }, throughSeq: -1 })).rejects.toThrow("已清空");
+    const oldFollow = await native.gateway.stream({ namespace: "session", method: "follow", args: { request: { address: { kind: "session", sessionId: "old-session" } } } });
+    await expect(oldFollow[Symbol.asyncIterator]().next()).rejects.toThrow("已清空");
+    await expect(harness.history("old-session")).rejects.toThrow("已清空");
+    await expect(native.resolveAgent("old-session")).rejects.toThrow("已清空");
+    expect(() => harness!.subscribe("old-session", () => {})).toThrow("已清空");
+    await invoke("rename", { sessionId: "current-session", title: "当前会话" });
+    await harness.close();
+
+    harness = new DeepSeekHarness({ ...config, llmModel: "another-model" });
+    const resumed = await harness.nativeApi();
+    expect(await resumed.gateway.invoke({ namespace: "session", method: "create", args: { request: {} } })).toEqual({ sessionId: "current-session" });
+    expect(await harness.listSessions()).toEqual([expect.objectContaining({ id: "current-session", title: "当前会话" })]);
+  } finally {
+    await harness?.close();
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});

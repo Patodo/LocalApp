@@ -8,7 +8,7 @@ import {installNativeComposerBridge} from "./native-composer-bridge.js";
 import {installNativeAttachmentObserver} from "./native-attachment-observer.js";
 import {registerNativeAttachments,removeNativeAttachment} from "./native-attachment-intake.js";
 import {installNativeNavigationBridge} from "./native-navigation-bridge.js";
-export const inject=["sessions","conversation","uiConversation","uiWorkspace","workspaces","slots"];
+export const inject=["sessions","conversation","uiConversation","uiWorkspace","workspaces","slots","layout"];
 export function apply(ctx: Omit<Context,"sessions"> & {sessions:ISessions}):void {
   try { installCompactConversation(ctx); } catch(error) { console.error("LocalApp conversation initialization failed", error); throw error; }
   ctx.effect(() => installNativeComposerBridge(ctx.sessions, context => {
@@ -26,5 +26,6 @@ export function apply(ctx: Omit<Context,"sessions"> & {sessions:ISessions}):void
     if(!conversation)throw new Error("原生对话服务不可用");
     return {input:conversation.input.for(context),conversation};
   }));
-  ctx.effect(() => installNativeNavigationBridge(ctx.sessions, ctx.uiWorkspace, ctx.workspaces));
+  const layout: { beginNavigation(): AbortSignal } = ctx.get("layout");
+  ctx.effect(() => installNativeNavigationBridge(ctx.sessions, ctx.uiWorkspace, ctx.workspaces, () => layout.beginNavigation()));
 }

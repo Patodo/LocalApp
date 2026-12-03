@@ -53,6 +53,7 @@ describe("Harness browser client", () => {
 it("executes background page tools after the foreground stream is complete", async () => {
   let posted: any;
   vi.stubGlobal("fetch", vi.fn(async (url: string, init: any) => {
+    if (url.includes("/conversation?")) return Response.json({ success: true, data: { sessionId: "same-thread", hasHistory: false } });
     if (url.includes("/events?")) return stream([{ type: "status", running: true }, { type: "tool_call", token: "later", name: "page", args: {} }, { type: "status", running: false }]);
     if (url.endsWith("tool-result")) { posted = JSON.parse(init.body); return new Response('{"success":true}'); }
     return stream([{ type: "done" }]);
@@ -64,6 +65,30 @@ it("executes background page tools after the foreground stream is complete", asy
   await vi.waitFor(() => expect(posted).toEqual({ token: "later", result: { done: true } }));
   expect(agent.state.isStreaming).toBe(false);
   agent.dispose();
+});
+
+it("uses the application session across providers and adopts a clean replacement", async () => {
+  const request = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.includes("/conversation?")) return Response.json({ success: true, data: { sessionId: "first-thread", hasHistory: false } });
+    expect(url).toMatch(/\/run$/);
+    const payload = JSON.parse(init!.body as string);
+    expect(payload.sessionId).toBe(payload.providerId === "third" ? "replacement-thread" : "first-thread");
+    return stream([{ type: "done" }]);
+  });
+  vi.stubGlobal("fetch", request);
+  const agent = new HarnessAgent({ initialState: { systemPrompt: "" }, appId: "owner/app" });
+  agent.providerId = "first";
+  await agent.prompt("first message");
+  agent.providerId = "second";
+  agent.newSession();
+  await agent.prompt("same thread");
+  expect(agent.state.messages).toHaveLength(2);
+  agent.setApplicationConversation("replacement-thread");
+  expect(agent.state.messages).toEqual([]);
+  agent.providerId = "third";
+  await agent.prompt("clear completed");
+  expect(request.mock.calls.filter(([url]) => url.includes("/conversation?"))).toHaveLength(1);
+  expect(agent.state.errorMessage).toBeUndefined();
 });
 
 it("connects native sessions with application context without sending tool callbacks",async()=>{
@@ -85,4 +110,52 @@ it("leaves the SDK session unchanged when native context binding fails",async()=
  const agent=new HarnessAgent({appId:"owner/application",initialState:{systemPrompt:"test"}});agent.providerId="model-one";const original=agent.sessionId;
  vi.stubGlobal("fetch",vi.fn(async(url:string,init:any)=>new Response(JSON.stringify(url.endsWith("session/create")?{result:{ok:true,value:{sessionId:JSON.parse(init.body).payload.args.request.sessionId}}}:{success:false,error:"binding refused"}),{status:url.endsWith("session/create")?200:400})));
  await expect(agent.connectNativeSession("another-session")).rejects.toThrow("binding refused");expect(agent.sessionId).toBe(original);agent.dispose();
+});
+
+it("keeps browser tools connected across stale history and repeated native preparation", async () => {
+  const posted = vi.fn();
+  let finishHistory!: (response: Response) => void;
+  let finishEvents!: (response: Response) => void;
+  let eventSignal!: AbortSignal;
+  let events!: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>({ start(controller) { events = controller; } });
+  const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.includes("/sessions/older?")) return new Promise<Response>(resolve => { finishHistory = resolve; });
+    if (url.includes("/sessions/native?")) return Response.json({ success: true, data: [] });
+    if (url.includes("/events?")) {
+      eventSignal = init!.signal!;
+      return new Promise<Response>((resolve, reject) => {
+        finishEvents = resolve;
+        eventSignal.addEventListener("abort", () => reject(eventSignal.reason), { once: true });
+      });
+    }
+    if (url.endsWith("session/create")) return Response.json({ result: { ok: true, value: { sessionId: "native" } } });
+    if (url.endsWith("tool-result")) posted(JSON.parse(init!.body as string));
+    return Response.json({ success: true });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  const agent = new HarnessAgent({ appId: "owner/app", initialState: { systemPrompt: "" } });
+  agent.providerId = "model";
+  agent.state.tools = [{ name: "draft", parameters: {}, execute: async () => ({ content: [], details: { opened: true } }) }];
+
+  const history = agent.selectSession("older");
+  const preparing = agent.connectNativeSession("native");
+  await vi.waitFor(() => expect(finishEvents).toBeTypeOf("function"));
+  const originalEventSignal = eventSignal;
+  finishHistory(Response.json({ success: true, data: [{ role: "user", content: "Earlier selection" }] }));
+  await history;
+  expect(agent.sessionId).toBe("native");
+  expect(agent.state.messages).toEqual([]);
+  expect(originalEventSignal.aborted).toBe(false);
+  finishEvents(new Response(body));
+  await expect(preparing).resolves.toMatchObject({ sessionId: "native" });
+
+  await agent.selectSession("native");
+  await agent.connectNativeSession("native");
+  expect(originalEventSignal.aborted).toBe(false);
+  expect(fetchMock.mock.calls.filter(([url]) => url.includes("/events?"))).toHaveLength(1);
+  events.enqueue(new TextEncoder().encode('data: {"type":"tool_call","token":"token","name":"draft","args":{}}\n\n'));
+  await vi.waitFor(() => expect(posted).toHaveBeenCalledExactlyOnceWith({ token: "token", result: { opened: true } }));
+  events.close();
+  agent.dispose();
 });

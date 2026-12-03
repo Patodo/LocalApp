@@ -307,6 +307,7 @@ it("switches identity beside the composer and hides developer actions in user mo
   expect(screen.queryByRole("menuitemradio", { name: /创建工作项/ })).toBeNull();
   view.rerender(<AppDevelopmentDock {...developer} identity="user" userConversation={user} onIdentityChange={switchIdentity} />);
   expect(screen.getByLabelText("应用对话消息")).toHaveValue("帮我创建工作项");
+  fireEvent.keyDown(screen.getByLabelText("切换历史对话"), { key: "Enter" });
   expect(screen.getByRole("menu", { name: "应用历史对话" })).toBeInTheDocument();
   expect(screen.getByRole("menuitemradio", { name: /创建工作项/ })).toBeInTheDocument();
   expect(screen.queryByRole("menuitemradio", { name: /修改应用样式/ })).toBeNull();

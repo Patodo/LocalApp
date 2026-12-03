@@ -26,8 +26,12 @@ export class HarnessAgent {
   sessionId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
   private controller?: AbortController;
   private backgroundController?: AbortController;
+  private backgroundSession?: { id: string; providerId?: string };
   private backgroundEnabled = false;
   private backgroundConnection?: Promise<boolean>;
+  private historyRequest = 0;
+  private applicationConversationId?: string;
+  private applicationConversationLookup?: Promise<string>;
   constructor(options: { initialState: { systemPrompt: string }; proxyUrl?: string; appId?: string }) {
     this.state = { ...options.initialState, tools: [], messages: [], isStreaming: false, interactions: [] };
     this.proxyUrl = options.proxyUrl ?? "";
@@ -47,21 +51,52 @@ export class HarnessAgent {
     if (this.appId === "platform") return;
     await this.api("app-tools", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ appId: this.appId, tools: this.state.tools.map(({ name, description }) => ({ name, description })) }) });
   }
-  /** Adopt this application's session in dsh and attach its browser tools. */
-  async connectNativeSession(sessionId = this.sessionId): Promise<{ sessionId: string; url: string }> {
-    if (this.state.isStreaming) throw new Error("请先停止当前会话");
+  /** Adopt the current application conversation after loading or clearing it. */
+  setApplicationConversation(sessionId: string) {
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(sessionId)) throw new Error("会话 ID 无效");
+    this.applicationConversationId = sessionId;
+    if (this.sessionId === sessionId) return;
+    this.historyRequest++;
+    this.sessionId = sessionId;
+    this.state.messages = [];
+    this.state.interactions = [];
+    this.state.errorMessage = undefined;
+    this.restartBackgroundEvents();
+    this.emit("message_update");
+  }
+  private applicationSession(): Promise<string> {
+    if (this.applicationConversationId) return Promise.resolve(this.applicationConversationId);
+    return this.applicationConversationLookup ??= this.api(`conversation?${new URLSearchParams({ appId: this.appId })}`)
+      .then(result => {
+        const sessionId: unknown = result?.sessionId;
+        if (typeof sessionId !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(sessionId)) throw new Error("应用会话不可用");
+        if (!this.applicationConversationId) this.applicationConversationId = this.sessionId = sessionId;
+        return this.applicationConversationId;
+      }).finally(() => { this.applicationConversationLookup = undefined; });
+  }
+  /** Adopt this application's session in dsh and attach its browser tools. */
+  async connectNativeSession(sessionId?: string): Promise<{ sessionId: string; url: string }> {
+    if (this.state.isStreaming) throw new Error("请先停止当前会话");
+    sessionId ??= this.appId === "platform" ? this.sessionId : await this.applicationSession();
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(sessionId)) throw new Error("会话 ID 无效");
+    this.historyRequest++;
     if (!this.providerId) this.providerId = (await this.settings()).defaultProviderId;
     if (!this.providerId) throw new Error("请先配置模型供应商");
-    const scope = btoa(JSON.stringify({ appId: this.appId, providerId: this.providerId })).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    const providerId = this.providerId;
+    const scope = btoa(JSON.stringify({ appId: this.appId, providerId })).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
     const url = `${this.proxyUrl}/api/agent/native/${scope}/`;
     const response = await fetch(url + "api/session/create", { credentials: "include", method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ type: "client-request", rpcId: crypto.randomUUID(), method: "session/create", payload: { args: { request: { sessionId } } } }) });
     const created = await response.json();
     if (!response.ok || !created.result?.ok || created.result.value?.sessionId !== sessionId) throw new Error(created.result?.error?.message || "原生会话连接失败");
-    await this.api("native-context", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sessionId, appId: this.appId, providerId: this.providerId, systemPrompt: this.state.systemPrompt, tools: this.state.tools.map(({ name, description, parameters }) => ({ name, description, parameters })) }) });
+    await this.api("native-context", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sessionId, appId: this.appId, providerId, systemPrompt: this.state.systemPrompt, tools: this.state.tools.map(({ name, description, parameters }) => ({ name, description, parameters })) }) });
+    if (this.providerId !== providerId) throw new Error("会话已切换");
+    this.historyRequest++;
+    if (this.sessionId !== sessionId) this.state.interactions = [];
     this.sessionId = sessionId;
-    this.state.interactions = [];
-    this.startBackgroundEvents();
+    if (this.appId !== "platform") this.applicationConversationId = sessionId;
+    if (!this.backgroundController || this.backgroundSession?.id !== sessionId || this.backgroundSession.providerId !== providerId) {
+      this.startBackgroundEvents();
+    }
     if (!await this.backgroundConnection) throw new Error(this.state.errorMessage || "应用工具连接失败");
     return { sessionId, url };
   }
@@ -69,14 +104,21 @@ export class HarnessAgent {
   listSessions(): Promise<Array<{ id: string; createdAt: number; title?: string }>> { return this.api(`sessions?${new URLSearchParams({ appId: this.appId, ...(this.providerId ? { providerId: this.providerId } : {}) })}`); }
   async selectSession(id: string) {
     if (this.state.isStreaming) return;
-    this.state.messages = await this.api(`sessions/${encodeURIComponent(id)}?${new URLSearchParams({ appId: this.appId, ...(this.providerId ? { providerId: this.providerId } : {}) })}`);
-    this.state.interactions = [];
-    this.sessionId = id;
-    this.restartBackgroundEvents();
+    const request = ++this.historyRequest;
+    const providerId = this.providerId;
+    const messages = await this.api(`sessions/${encodeURIComponent(id)}?${new URLSearchParams({ appId: this.appId, ...(providerId ? { providerId } : {}) })}`);
+    if (request !== this.historyRequest || providerId !== this.providerId || this.state.isStreaming) return;
+    this.state.messages = messages;
+    if (this.sessionId !== id || this.backgroundSession?.id !== id || this.backgroundSession.providerId !== providerId) {
+      this.state.interactions = [];
+      this.sessionId = id;
+      this.restartBackgroundEvents();
+    }
     this.emit("message_update");
   }
   newSession() {
-    if (this.state.isStreaming) return;
+    if (this.state.isStreaming || this.appId !== "platform") return;
+    this.historyRequest++;
     this.sessionId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
     this.restartBackgroundEvents();
     this.state.messages = [];
@@ -96,18 +138,45 @@ export class HarnessAgent {
     void this.api("cancel", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sessionId: this.sessionId, appId: this.appId, providerId: this.providerId }) }).catch((error) => { this.state.errorMessage = error.message; this.emit("message_update"); });
   }
   dispose() { this.controller?.abort(); this.stopBackgroundEvents(); }
-  startBackgroundEvents() { this.backgroundEnabled = true; this.restartBackgroundEvents(); }
-  stopBackgroundEvents() { this.backgroundEnabled = false; this.backgroundController?.abort(); this.backgroundController = undefined; }
+  startBackgroundEvents() {
+    this.backgroundEnabled = true;
+    if (this.appId !== "platform" && !this.applicationConversationId) {
+      void this.applicationSession().then(() => {
+        if (!this.backgroundController) this.restartBackgroundEvents();
+      }).catch(error => {
+        if (!this.backgroundEnabled) return;
+        this.state.errorMessage = error instanceof Error ? error.message : String(error);
+        this.emit("message_update");
+      });
+      return;
+    }
+    this.restartBackgroundEvents();
+  }
+  stopBackgroundEvents() {
+    this.backgroundEnabled = false;
+    this.backgroundController?.abort();
+    this.backgroundController = undefined;
+    this.backgroundSession = undefined;
+    this.backgroundConnection = undefined;
+  }
   private restartBackgroundEvents() {
     if (!this.backgroundEnabled) return;
     this.backgroundController?.abort();
     const controller = new AbortController();
     this.backgroundController = controller;
+    this.backgroundSession = { id: this.sessionId, providerId: this.providerId };
     let connected!: (ready: boolean) => void;
     this.backgroundConnection = new Promise<boolean>(resolve => { connected = resolve; });
     void this.readBackgroundEvents(controller, () => connected(true)).catch((error) => {
       if (!controller.signal.aborted) { this.state.errorMessage = error instanceof Error ? error.message : String(error); this.emit("message_update"); }
-    }).finally(() => connected(false));
+    }).finally(() => {
+      connected(false);
+      if (this.backgroundController === controller) {
+        this.backgroundController = undefined;
+        this.backgroundSession = undefined;
+        this.backgroundConnection = undefined;
+      }
+    });
   }
   private async readBackgroundEvents(controller: AbortController, connected?: () => void) {
     const query = new URLSearchParams({ sessionId: this.sessionId, appId: this.appId, ...(this.providerId ? { providerId: this.providerId } : {}) });
@@ -129,6 +198,7 @@ export class HarnessAgent {
           if (event.type === "connection_closed") {
             if (this.backgroundEnabled && !controller.signal.aborted) {
               const settings = await this.settings();
+              if (controller.signal.aborted || this.backgroundController !== controller) return;
               if (!settings.providers.some((provider) => provider.id === this.providerId)) this.providerId = settings.defaultProviderId;
               if (settings.providers.length) this.restartBackgroundEvents();
             }
@@ -177,10 +247,11 @@ export class HarnessAgent {
     this.emit("agent_start");
     this.emit("message_update");
     try {
+      const sessionId = this.appId === "platform" ? this.sessionId : await this.applicationSession();
       const res = await fetch(`${this.proxyUrl}/api/agent/run`, {
         method: "POST", credentials: "include", signal: controller.signal,
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sessionId: this.sessionId, appId: this.appId, providerId: this.providerId, prompt: text, systemPrompt: this.state.systemPrompt,
+        body: JSON.stringify({ sessionId, appId: this.appId, providerId: this.providerId, prompt: text, systemPrompt: this.state.systemPrompt,
           tools: this.state.tools.map(({ name, description, parameters }) => ({ name, description, parameters })) }),
       });
       if (!res.ok) {
