@@ -6,7 +6,10 @@ import {
   type ReleaseManifest,
 } from "../src/lib/release-manifest.js";
 
-function manifest(overrides: Partial<ReleaseManifest> = {}): ReleaseManifest {
+type LegacyReleaseManifest = Extract<ReleaseManifest, { schemaVersion: 1 }>;
+type NpmReleaseManifest = Extract<ReleaseManifest, { schemaVersion: 2 }>;
+
+function manifest(overrides: Partial<LegacyReleaseManifest> = {}): LegacyReleaseManifest {
   return {
     schemaVersion: 1,
     latest: "1.2.0",
@@ -40,6 +43,22 @@ function manifest(overrides: Partial<ReleaseManifest> = {}): ReleaseManifest {
   };
 }
 
+const npmRelease: NpmReleaseManifest = {
+  schemaVersion: 2,
+  latest: "1.2.0",
+  min: "1.0.0",
+  generatedAt: "2026-07-30T00:00:00.000Z",
+  nativeAdapters: [
+    { platform: "win32", arch: "x64", target: "win32-x64" },
+    { platform: "darwin", arch: "arm64", target: "darwin-arm64" },
+  ],
+  assets: [{
+    kind: "npm", package: "@patodo/localapp", version: "1.2.0", os: "any", arch: "any",
+    filename: "localapp-1.2.0.tgz", url: "https://releases.example/localapp-1.2.0.tgz",
+    size: 50, sha256: "c".repeat(64), signature: "not-applicable",
+  }],
+};
+
 function response(body: unknown, headers: Record<string, string> = {}): Response {
   return new Response(typeof body === "string" ? body : JSON.stringify(body), {
     status: 200,
@@ -48,6 +67,23 @@ function response(body: unknown, headers: Record<string, string> = {}): Response
 }
 
 describe("ReleaseManifestClient", () => {
+  it("accepts the current single-package manifest and validates package identity and adapter targets", async () => {
+    const client = (value: unknown) => new ReleaseManifestClient({
+      manifestUrl: "https://releases.example/release-manifest.json",
+      fetcher: async () => response(value),
+    });
+    await expect(client(npmRelease).get()).resolves.toMatchObject({ manifest: npmRelease, stale: false });
+
+    for (const invalid of [
+      { ...npmRelease, assets: [{ ...npmRelease.assets[0], package: "@another/package" }] },
+      { ...npmRelease, assets: [{ ...npmRelease.assets[0], version: "1.1.0" }] },
+      { ...npmRelease, assets: [{ ...npmRelease.assets[0], filename: "other-1.2.0.tgz" }] },
+      { ...npmRelease, assets: [{ ...npmRelease.assets[0], url: "https://untrusted.example/localapp-1.2.0.tgz" }] },
+      { ...npmRelease, assets: [...npmRelease.assets, ...npmRelease.assets] },
+      { ...npmRelease, nativeAdapters: [...npmRelease.nativeAdapters, ...npmRelease.nativeAdapters] },
+    ]) await expect(client(invalid).get()).rejects.toMatchObject({ code: "CLI_RELEASE_MANIFEST_INVALID" });
+  });
+
   it("follows an HTTPS release-host redirect without treating the CDN origin as the manifest trust origin", async () => {
     const fetcher = vi.fn(async (_input: string, init?: RequestInit) => {
       expect(init?.redirect).toBe("follow");
@@ -220,6 +256,14 @@ describe("ReleaseManifestClient", () => {
 });
 
 describe("findCliAsset", () => {
+  it("uses the npm asset with no target or a supported legacy target", () => {
+    expect(findCliAsset(npmRelease, { version: "1.2.0" })).toBe(npmRelease.assets[0]);
+    expect(findCliAsset(npmRelease, { version: "1.2.0", os: "windows", arch: "x86_64" })).toBe(npmRelease.assets[0]);
+    expect(findCliAsset(npmRelease, { version: "1.2.0", os: "macos", arch: "aarch64" })).toBe(npmRelease.assets[0]);
+    expect(findCliAsset(npmRelease, { version: "1.2.0", os: "freebsd", arch: "x86_64" })).toBeUndefined();
+    expect(findCliAsset(npmRelease, { version: "1.1.0", os: "windows", arch: "x86_64" })).toBeUndefined();
+  });
+
   it("matches version, operating system, and architecture exactly", () => {
     const found = findCliAsset(manifest(), {
       version: "1.2.0",

@@ -1,7 +1,7 @@
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import Fastify, { FastifyInstance } from "fastify";
 import { createAuthenticatedCliRoutes } from "../src/routes/cli.js";
-import type { ReleaseManifestProvider } from "../src/lib/release-manifest.js";
+import type { ReleaseManifest, ReleaseManifestProvider } from "../src/lib/release-manifest.js";
 import { storagePlugin } from "../src/plugins/storage.js";
 import { closeMetaDb, createInitialAdmin } from "../src/lib/meta-sqlite.js";
 import bcrypt from "bcryptjs";
@@ -40,6 +40,19 @@ const manifestProvider: ReleaseManifestProvider = {
 let app: FastifyInstance;
 let baseUrl: string;
 let dataDir: string;
+
+const npmRelease: ReleaseManifest = {
+  schemaVersion: 2,
+  latest: "1.2.0",
+  min: "1.0.0",
+  generatedAt: "2026-07-30T00:00:00.000Z",
+  nativeAdapters: [{ platform: "win32", arch: "x64", target: "win32-x64" }],
+  assets: [{
+    kind: "npm", package: "@patodo/localapp", version: "1.2.0", os: "any", arch: "any",
+    filename: "localapp-1.2.0.tgz", url: "https://releases.example/localapp-1.2.0.tgz",
+    size: 50, sha256: "c".repeat(64), signature: "not-applicable",
+  }],
+};
 
 beforeAll(async () => {
   dataDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "localapp-cli-test-"));
@@ -125,5 +138,34 @@ describe("GET /api/cli/download", () => {
     expect(res.headers.get("location")).toBe(WINDOWS_ASSET_URL);
     expect(res.headers.get("x-localapp-asset-size")).toBe("12");
     expect(res.headers.get("x-localapp-asset-sha256")).toBe("a".repeat(64));
+  });
+
+  it("downloads the same npm tarball from the new and legacy links without substituting unknown versions or targets", async () => {
+    const manifest = vi.spyOn(manifestProvider, "get").mockResolvedValue({
+      manifest: npmRelease, fetchedAt: Date.parse(npmRelease.generatedAt), stale: false,
+    });
+    try {
+      const info = await fetch(`${baseUrl}/api/cli/version`, { headers: apiHeaders() });
+      expect(info.status).toBe(200);
+      expect(await info.json()).toMatchObject(npmRelease);
+
+      for (const query of ["", "?os=windows&arch=x86_64"]) {
+        const res = await fetch(`${baseUrl}/api/cli/download${query}`, { headers: apiHeaders(), redirect: "manual" });
+        expect(res.status).toBe(307);
+        expect(res.headers.get("location")).toBe(npmRelease.assets[0]!.url);
+        expect(res.headers.get("x-localapp-asset-size")).toBe("50");
+        expect(res.headers.get("x-localapp-asset-sha256")).toBe("c".repeat(64));
+      }
+
+      for (const query of ["?version=1.1.0", "?os=freebsd&arch=x86_64"]) {
+        const res = await fetch(`${baseUrl}/api/cli/download${query}`, { headers: apiHeaders() });
+        expect(res.status).toBe(404);
+        expect(await res.json()).toMatchObject({ code: "CLI_ASSET_NOT_FOUND" });
+      }
+      const partial = await fetch(`${baseUrl}/api/cli/download?os=windows`, { headers: apiHeaders() });
+      expect(partial.status).toBe(400);
+    } finally {
+      manifest.mockRestore();
+    }
   });
 });

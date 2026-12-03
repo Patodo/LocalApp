@@ -30,20 +30,27 @@ export function createCliRoutes(options: CliRouteOptions) {
       }
     });
 
-    app.get<{ Querystring: { os: string; arch: string; version?: string } }>(
+    app.get<{ Querystring: { os?: string; arch?: string; version?: string } }>(
       "/api/cli/download",
       async (req, reply) => {
         const { os, arch, version } = req.query;
-        if (!os || !arch) {
+        if ((os !== undefined || arch !== undefined) && (typeof os !== "string" || !os || typeof arch !== "string" || !arch)) {
           return reply.status(400).send({
             success: false,
             code: "CLI_TARGET_REQUIRED",
-            error: "os and arch query params are required",
+            error: "Supply both os and arch when specifying a CLI target",
           });
         }
 
         try {
           const snapshot = await provider.get();
+          if (snapshot.manifest.schemaVersion === 1 && (!os || !arch)) {
+            return reply.status(400).send({
+              success: false,
+              code: "CLI_TARGET_REQUIRED",
+              error: "os and arch query params are required for this release",
+            });
+          }
           const selectedVersion = version || snapshot.manifest.latest;
           const asset = findCliAsset(snapshot.manifest, {
             version: selectedVersion,
@@ -54,7 +61,7 @@ export function createCliRoutes(options: CliRouteOptions) {
             return reply.status(404).send({
               success: false,
               code: "CLI_ASSET_NOT_FOUND",
-              error: `No CLI asset for ${selectedVersion}/${os}/${arch}`,
+              error: `No CLI asset for ${[selectedVersion, os, arch].filter(Boolean).join("/")}`,
             });
           }
 

@@ -384,7 +384,7 @@ async function registerServerPluginsAndRoutes(
     return { ...synchronization, deviceNotificationSourceStore };
   })() : undefined;
   await pluginContext.localappMultiuser.registerSetup(app, createSetupHost(app, options.setupTokens, postgresAuth));
-  await systemRoutes(app, { documentsEnabled: options.documents !== false, documentsControlled: options.documentsControlled, pluginCombination: options.pluginCombination, pluginCombinationControlled: options.pluginCombinationControlled, configStore: options.configStore, restartController: options.restartController });
+  await systemRoutes(app, { authenticateAdministrator, documentsEnabled: options.documents !== false, documentsControlled: options.documentsControlled, pluginCombination: options.pluginCombination, pluginCombinationControlled: options.pluginCombinationControlled, configStore: options.configStore, restartController: options.restartController });
   if (platform?.peerStore && platform.syncTarget && platform.syncSource) pluginContext.localappAppSync.registerSynchronizationRoutes(app, {
     protocol: { dataDir: app.config.dataDir, desktopControlToken: app.config.deviceControlToken, shadowSession, keyOwner: peerKeyOwner, user: peerUser },
     target: platform.syncTarget, authenticateTarget: createSyncTargetAuthentication,
@@ -469,7 +469,7 @@ async function registerServerPluginsAndRoutes(
   if (platform && pluginContext.get("localappDeviceServices")) pluginContext.localappDeviceServices.registerDeviceRoutes(app, {
     desktop: desktopActionContribution(app, pluginContext.localappDeviceServices.createDesktopActionRoutes.bind(pluginContext.localappDeviceServices), postgresDeviceActions),
     device: deviceActionContribution(app, pluginContext.localappDeviceServices.createDeviceActionRoutes.bind(pluginContext.localappDeviceServices), postgresDeviceActions),
-    control: createDeviceControlHost(app),
+    control: createDeviceControlHost(app, postgresAuth),
   });
   if (platform?.deviceNotificationSourceStore) pluginContext.localappDeviceServices.registerNotificationRoutes(
     app, platform.deviceNotificationSourceStore, createDeviceNotificationRoutesHost(app, postgresAuth));

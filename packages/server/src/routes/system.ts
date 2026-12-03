@@ -1,5 +1,4 @@
 import type { FastifyInstance } from "fastify";
-import { adminAuth } from "../plugins/auth.js";
 import path from "node:path";
 import fs from "node:fs/promises";
 import { writeJsonAtomically } from "../lib/server-config-store.js";
@@ -26,7 +25,7 @@ function publicSettings(config: ServerConfig): PublicSystemSettings {
 
 export async function systemRoutes(
   app: FastifyInstance,
-  options: { configStore: ServerConfigStore; restartController: RestartController; pluginCombination?: PluginCombination; pluginCombinationControlled?: boolean; documentsEnabled?: boolean; documentsControlled?: boolean },
+  options: { authenticateAdministrator: (scope: FastifyInstance) => Promise<void>; configStore: ServerConfigStore; restartController: RestartController; pluginCombination?: PluginCombination; pluginCombinationControlled?: boolean; documentsEnabled?: boolean; documentsControlled?: boolean },
 ): Promise<void> {
   app.get("/api/system/status", async () => ({
     success: true,
@@ -34,7 +33,7 @@ export async function systemRoutes(
   }));
 
   await app.register(async (adminScope) => {
-    await adminAuth(adminScope);
+    await options.authenticateAdministrator(adminScope);
 
     adminScope.get("/api/system/settings/plugins", async () => ({
       success: true,

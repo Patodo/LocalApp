@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import HomePage from "../app/(dashboard)/page";
+import { CliDownloadLinks } from "@/components/cli-download-links";
 
 vi.mock("@/components/auth-modals/auth-provider", () => ({
   useAuthModals: () => ({ openLogin: vi.fn() }),
@@ -35,15 +36,9 @@ describe("public home", () => {
         }
         return new Response(
           JSON.stringify({
+            schemaVersion: 2,
             latest: "1.0.0",
-            min: "1.0.0",
-            versions: {
-              "1.0.0": {
-                platforms: {
-                  "macos/aarch64": "/api/cli/download?os=macos&arch=aarch64",
-                },
-              },
-            },
+            assets: [{ kind: "npm", version: "1.0.0", os: "any", arch: "any" }],
           }),
           { headers: { "Content-Type": "application/json" } },
         );
@@ -110,5 +105,26 @@ describe("public home", () => {
     expect(
       screen.getByText("localapp app push --profile online --directory ./my-app"),
     ).toBeInTheDocument();
+  });
+
+  it("shows one npm download link for the common release package", async () => {
+    render(<HomePage />);
+
+    expect(await screen.findByRole("link", { name: "下载 npm 安装包" }))
+      .toHaveAttribute("href", "/api/cli/download");
+    expect(screen.getByText("npm install -g @patodo/localapp")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "下载 Windows x64" })).not.toBeInTheDocument();
+  });
+
+  it("preserves platform links when the configured release uses the old schema", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({
+      schemaVersion: 1,
+      latest: "1.0.0",
+      assets: [{ kind: "cli", version: "1.0.0", os: "windows", arch: "x86_64" }],
+    }));
+    render(<CliDownloadLinks />);
+
+    expect(await screen.findByRole("link", { name: "下载 Windows x64" }))
+      .toHaveAttribute("href", "/api/cli/download?os=windows&arch=x86_64");
   });
 });

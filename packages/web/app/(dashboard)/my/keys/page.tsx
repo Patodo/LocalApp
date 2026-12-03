@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { CliDownloadLinks } from "@/components/cli-download-links";
 import { toast } from "sonner";
 import { Copy, Download, EyeOff, KeyRound, RefreshCw, Terminal } from "lucide-react";
 
@@ -48,6 +49,7 @@ export default function ProfileKeys() {
   if (loading) return <p className="text-muted-foreground">加载中...</p>;
 
   const firstKey = keys.find((key) => key.revealed)?.key;
+  const origin = typeof window === "undefined" ? "" : window.location.origin;
 
   return (
     <div>
@@ -92,7 +94,7 @@ export default function ProfileKeys() {
             <h2 className="text-sm font-semibold">CLI 获取与配置</h2>
           </div>
           <p className="mt-1 text-sm text-muted-foreground">
-            CLI 下载、登录和更新都需要在已登录用户上下文中完成。不要复制服务器内部目录，直接使用下面的下载入口和命令。
+            使用 npm 安装 LocalApp，再用 API 密钥连接当前服务器。
           </p>
         </div>
         <div className="grid gap-0 md:grid-cols-3">
@@ -100,13 +102,14 @@ export default function ProfileKeys() {
             <div className="mb-3 flex h-9 w-9 items-center justify-center rounded-md bg-muted">
               <Download className="h-4 w-4 text-primary" />
             </div>
-            <h3 className="text-sm font-medium">下载当前 CLI</h3>
+            <h3 className="text-sm font-medium">安装 CLI</h3>
             <p className="mt-2 text-sm leading-6 text-muted-foreground">
-              当前发布产物由服务器下载接口提供。Windows x64 可直接下载，其它平台可使用更新命令检查。
+              需要 Node.js 24 或更新版本。Windows、macOS 和 Linux 使用同一个 npm 包。
             </p>
-            <Button asChild size="sm" variant="outline" className="mt-4">
-              <a href="/api/cli/download?os=windows&arch=x86_64">下载 Windows x64</a>
-            </Button>
+            <code className="mt-4 block break-all rounded-md bg-muted px-3 py-2 font-mono text-xs">
+              npm install -g @patodo/localapp
+            </code>
+            <CliDownloadLinks className="mt-3 flex flex-wrap gap-2" />
           </div>
           <div className="border-b p-4 md:border-b-0 md:border-r">
             <div className="mb-3 flex h-9 w-9 items-center justify-center rounded-md bg-muted">
@@ -117,19 +120,19 @@ export default function ProfileKeys() {
               创建密钥后请立即保存，再在本地终端执行登录命令。
             </p>
             <code className="mt-4 block break-all rounded-md bg-muted px-3 py-2 font-mono text-xs">
-              localapp login --key {firstKey ? firstKey : "<KEY>"}
+              localapp login {origin} --api-key {firstKey ?? "<API_KEY>"}
             </code>
           </div>
           <div className="p-4">
             <div className="mb-3 flex h-9 w-9 items-center justify-center rounded-md bg-muted">
               <RefreshCw className="h-4 w-4 text-primary" />
             </div>
-            <h3 className="text-sm font-medium">检查更新</h3>
+            <h3 className="text-sm font-medium">更新 CLI</h3>
             <p className="mt-2 text-sm leading-6 text-muted-foreground">
-              CLI 会通过版本接口读取可用版本。已有 CLI 的用户可以直接执行更新，不需要知道服务器文件路径。
+              已通过 npm 安装的用户可以运行下方命令更新到最新版。
             </p>
             <code className="mt-4 block rounded-md bg-muted px-3 py-2 font-mono text-xs">
-              localapp update
+              npm install -g @patodo/localapp@latest
             </code>
           </div>
         </div>

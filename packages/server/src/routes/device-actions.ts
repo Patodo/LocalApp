@@ -3,7 +3,7 @@ import type { FastifyInstance } from "fastify";
 import { createDeviceActionRoutes } from "@localapp/dsh-device-services/device-actions-routes";
 import { createDeviceActionStore, type AsyncDeviceActionStore } from "@localapp/dsh-device-services/desktop-actions-db";
 import { getDb, flushMetaDb, findUserById, validateApiKey } from "../lib/meta-sqlite.js";
-import { requireRequestUser } from "../plugins/auth.js";
+import { createRequestUserRequirement } from "../plugins/auth.js";
 import { guardTimerCallback } from "../lib/timer-guard.js";
 const contributions = new WeakMap<FastifyInstance["server"], ReturnType<typeof createDeviceActionRoutes>>();
 export function deviceActionContribution(app: FastifyInstance, factory: typeof createDeviceActionRoutes = createDeviceActionRoutes, postgres?: { store: AsyncDeviceActionStore; auth: PostgresAuthStore }) {
@@ -11,7 +11,7 @@ export function deviceActionContribution(app: FastifyInstance, factory: typeof c
   if (!contribution) {
     contribution = factory({ config: app.config,
       store: postgres?.store ?? createDeviceActionStore({ database: getDb, flush: flushMetaDb }),
-      visitor: request => request.visitorId, requireUser: requireRequestUser,
+      visitor: request => request.visitorId, requireUser: createRequestUserRequirement(postgres?.auth),
       keyOwner: postgres?.auth.validateApiKey.bind(postgres.auth) ?? validateApiKey,
       user: postgres?.auth.findUserById.bind(postgres.auth) ?? findUserById, guardTimer: guardTimerCallback });
     contributions.set(app.server, contribution);

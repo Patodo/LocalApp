@@ -9,7 +9,7 @@ export interface DesktopActionsHost {
   protocolVersion: number;
   store: AsyncDeviceActionStore;
   visitor(request: FastifyRequest): string | null | undefined;
-  requireUser(request: FastifyRequest, reply: FastifyReply): string | null;
+  requireUser(request: FastifyRequest, reply: FastifyReply): string | null | Promise<string | null>;
   keyOwner(key: string): string | null | Promise<string | null>;
   user(userId: string): { displayName: string | null } | null | Promise<{ displayName: string | null } | null>;
   guardTimer(label: string, callback: () => unknown): () => void;
@@ -197,7 +197,7 @@ async function register(app: FastifyInstance) {
   });
 
   app.get("/api/desktop-actions/capabilities", async (req, reply) => {
-    const userId = requireRequestUser(req, reply);
+    const userId = await requireRequestUser(req, reply);
     if (!userId) return;
     return {
       success: true,
@@ -337,7 +337,7 @@ async function register(app: FastifyInstance) {
   );
 
   app.get<{ Params: { id: string } }>("/api/desktop-actions/:id/events", async (req, reply) => {
-    const userId = requireRequestUser(req, reply);
+    const userId = await requireRequestUser(req, reply);
     if (!userId) return;
     if (!validRequestId(req.params.id)) {
       return error(reply, 400, "DESKTOP_ACTION_INVALID_REQUEST_ID", "Invalid desktop action request ID");
@@ -389,7 +389,7 @@ async function register(app: FastifyInstance) {
   });
 
   app.get<{ Params: { id: string } }>("/api/desktop-actions/:id", async (req, reply) => {
-    const userId = requireRequestUser(req, reply);
+    const userId = await requireRequestUser(req, reply);
     if (!userId) return;
     if (!validRequestId(req.params.id)) {
       return error(reply, 400, "DESKTOP_ACTION_INVALID_REQUEST_ID", "Invalid desktop action request ID");

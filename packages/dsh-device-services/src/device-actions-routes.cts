@@ -11,7 +11,7 @@ export interface DeviceActionsHost {
   config: { publicUrl?: string; listenHost: string; deviceControlToken?: string };
   store: AsyncDeviceActionStore;
   visitor(request: FastifyRequest): string | null | undefined;
-  requireUser(request: FastifyRequest, reply: FastifyReply): string | null;
+  requireUser(request: FastifyRequest, reply: FastifyReply): string | null | Promise<string | null>;
   keyOwner(key: string): string | null | Promise<string | null>;
   user(userId: string): { displayName: string | null } | null | Promise<{ displayName: string | null } | null>;
   guardTimer(label: string, callback: () => unknown): () => void;
@@ -261,7 +261,7 @@ async function register(app: FastifyInstance) {
   });
 
   app.get<{ Params: { id: string } }>("/api/device-actions/:id/events", async (req, reply) => {
-    const userId = requireRequestUser(req, reply);
+    const userId = await requireRequestUser(req, reply);
     if (!userId || !validRequestId(req.params.id)) return;
     const initial = await getDeviceActionSnapshot(userId, req.params.id);
     if (!initial) return sendError(reply, 404, "DEVICE_ACTION_NOT_FOUND", "Device action not found");
@@ -303,7 +303,7 @@ async function register(app: FastifyInstance) {
   });
 
   app.get<{ Params: { id: string } }>("/api/device-actions/:id", async (req, reply) => {
-    const userId = requireRequestUser(req, reply);
+    const userId = await requireRequestUser(req, reply);
     if (!userId || !validRequestId(req.params.id)) return;
     reply.header("Cache-Control", "no-store");
     const snapshot = await getDeviceActionSnapshot(userId, req.params.id);

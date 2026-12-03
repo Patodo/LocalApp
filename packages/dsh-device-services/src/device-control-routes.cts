@@ -16,8 +16,8 @@ import { DeviceActionTrustStore } from "@localapp/dsh-device-services/device-act
 
 export interface DeviceControlHost {
   config: { dataDir: string; workspaceDir: string; publicUrl?: string; listenHost: string; listenPort: number; allowInsecureLan: boolean; deviceControlToken?: string };
-  requireUser(request: FastifyRequest, reply: FastifyReply): string | null;
-  userRole(userId: string): string | null;
+  requireUser(request: FastifyRequest, reply: FastifyReply): string | null | Promise<string | null>;
+  userRole(userId: string): string | null | Promise<string | null>;
   execute(input: ExecuteDeviceActionInput): Promise<unknown>;
 }
 export async function registerDeviceControl(app: FastifyInstance, host: DeviceControlHost) {
@@ -57,10 +57,10 @@ function hasControlToken(req: FastifyRequest, expected: string): boolean {
   return left.length === right.length && crypto.timingSafeEqual(left, right);
 }
 
-function requireLocalAdmin(req: FastifyRequest, reply: FastifyReply): string | null {
-  const userId = requireRequestUser(req, reply);
+async function requireLocalAdmin(req: FastifyRequest, reply: FastifyReply): Promise<string | null> {
+  const userId = await requireRequestUser(req, reply);
   if (!userId) return null;
-  if (getUserRole(userId) !== "admin") {
+  if (await getUserRole(userId) !== "admin") {
     error(reply, 403, "DEVICE_ACTION_LOCAL_ADMIN_REQUIRED", "Local administrator required");
     return null;
   }
@@ -116,19 +116,19 @@ function requireLocalAdmin(req: FastifyRequest, reply: FastifyReply): string | n
   }
 
   app.get("/api/device-actions/local", async (req, reply) => {
-    if (!requireLocalAdmin(req, reply)) return;
+    if (!await requireLocalAdmin(req, reply)) return;
     reply.header("Cache-Control", "no-store");
     return { success: true, data: { actions: store.list(), trusts: trust.list(), installationId: store.installationId() } };
   });
 
   app.get<{ Params: { id: string } }>("/api/device-actions/local/:id/logs", async (req, reply) => {
-    if (!requireLocalAdmin(req, reply)) return;
+    if (!await requireLocalAdmin(req, reply)) return;
     if (!ACTION_ID_PATTERN.test(req.params.id)) return error(reply, 400, "DEVICE_ACTION_INVALID_REQUEST_ID");
     return { success: true, data: store.logsFor(req.params.id) };
   });
 
   app.post<{ Params: { id: string } }>("/api/device-actions/local/:id/trust", async (req, reply) => {
-    if (!requireLocalAdmin(req, reply)) return;
+    if (!await requireLocalAdmin(req, reply)) return;
     const local = store.get(req.params.id);
     if (!local) return error(reply, 404, "DEVICE_ACTION_NOT_FOUND");
     if (local.status !== "awaiting_trust") return error(reply, 409, "DEVICE_ACTION_TRUST_NOT_PENDING");
@@ -139,7 +139,7 @@ function requireLocalAdmin(req: FastifyRequest, reply: FastifyReply): string | n
   });
 
   app.post("/api/device-actions/local/trust/revoke", async (req, reply) => {
-    if (!requireLocalAdmin(req, reply)) return;
+    if (!await requireLocalAdmin(req, reply)) return;
     if (!isRecord(req.body)) return error(reply, 400, "DEVICE_ACTION_INVALID_TRUST_IDENTITY");
     try {
       const identity = {
@@ -156,7 +156,7 @@ function requireLocalAdmin(req: FastifyRequest, reply: FastifyReply): string | n
   });
 
   app.post<{ Params: { id: string } }>("/api/device-actions/local/:id/cancel", async (req, reply) => {
-    if (!requireLocalAdmin(req, reply)) return;
+    if (!await requireLocalAdmin(req, reply)) return;
     const local = store.get(req.params.id);
     if (!local) return error(reply, 404, "DEVICE_ACTION_NOT_FOUND");
     try {
