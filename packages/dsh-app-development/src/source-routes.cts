@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import { ProjectStore, DevelopmentError, sourceBytes, type SourceFile } from "./projects.cjs";
+import { ProjectStore, DevelopmentError, canDevelopApplication, sourceBytes, type SourceFile } from "./projects.cjs";
 import { readPageMeta } from "@localapp/dsh-app-platform/page-storage";
 import { validateName } from "@localapp/dsh-app-platform/validate-name";
 export interface DevelopmentSourceHost {
@@ -23,16 +23,22 @@ export async function registerDevelopmentSource(app: FastifyInstance, host: Deve
     if (!readPageMeta(host.dataDir, user, name))
       throw new DevelopmentError("应用不存在", 404);
   }
+  async function findApplicationProject(owner: string, name: string, user: string) {
+    if (validateName(name)) throw new DevelopmentError("应用名称无效");
+    if (owner === user) ownedApp(owner, name, user);
+    else if (!canDevelopApplication(host.dataDir, owner, name, user)) {
+      throw new DevelopmentError("你没有此应用的源码访问权限", 403);
+    }
+    return (await projects.listAsync(owner)).find(project => project.name === name) ?? null;
+  }
   for (const route of appSource) {
     app.get<{ Params: { owner?: string; name: string } }>(
       route,
       async (req) => {
-        ownedApp(req.params.owner ?? host.user(req), req.params.name, host.user(req));
+        const user = host.user(req);
         return {
           success: true,
-          data:
-            (await projects.listAsync(host.user(req))).find((p) => p.name === req.params.name) ??
-            null,
+          data: await findApplicationProject(req.params.owner ?? user, req.params.name, user),
         };
       },
     );
@@ -78,6 +84,29 @@ export async function registerDevelopmentSource(app: FastifyInstance, host: Deve
       };
     });
   }
+  app.get<{ Params: { owner: string; name: string } }>(
+    "/api/development/apps/:owner/:name/source.zip",
+    async (req, reply) => {
+      const { owner, name } = req.params;
+      const user = host.user(req);
+      const project = await findApplicationProject(owner, name, user);
+      if (!project) throw new DevelopmentError("此应用尚未托管源码", 404);
+      const { files } = await projects.exportSourceAsync(project.id, user);
+      const { ZipArchive } = await import("archiver");
+      const archive = new ZipArchive({ zlib: { level: 6 } });
+      reply.raw.once("close", () => { if (!reply.raw.writableFinished) archive.abort(); });
+      reply
+        .header("Cache-Control", "private, no-store")
+        .header("Content-Disposition", `attachment; filename="${name}-source.zip"`)
+        .type("application/zip")
+        .send(archive);
+      for (const [file, content] of Object.entries(files)) {
+        archive.append(sourceBytes(content), { name: file });
+      }
+      void archive.finalize().catch(error => archive.destroy(error instanceof Error ? error : undefined));
+      return reply;
+    },
+  );
   app.get<{ Params: { id: string } }>(base + "/:id/source", async (req) => {
     return { success: true, data: await projects.exportSourceAsync(req.params.id, host.user(req)) };
   });

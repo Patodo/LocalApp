@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { SourceDownloadButton } from "./source-download-button";
 
 type SharedApp = { owner: string; name: string; version: string };
 
@@ -57,7 +58,10 @@ export function SharedApps() {
     }} />
     <ul className="divide-y rounded-lg border px-4">{apps.map(app => <li key={`${app.owner}/${app.name}`} className="flex items-center justify-between gap-3 py-3">
       <div className="min-w-0"><div className="truncate font-medium">{app.owner}/{app.name}</div><p className="text-sm text-muted-foreground">{app.version}</p></div>
-      <Button variant="outline" size="sm" disabled={busy} onClick={() => { setTarget(app); input.current?.click(); }}><Upload />上传新版本</Button>
+      <div className="flex flex-wrap justify-end gap-2">
+        <SourceDownloadButton owner={app.owner} name={app.name} />
+        <Button variant="outline" size="sm" disabled={busy} onClick={() => { setTarget(app); input.current?.click(); }}><Upload />上传新版本</Button>
+      </div>
     </li>)}</ul>
   </section>;
 }

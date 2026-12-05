@@ -36,6 +36,14 @@ export function postgresDevelopmentProjects(pool: Pool): ProjectMetadata {
       return (await pool.query<DevelopmentProject>(`SELECT ${projectColumns} FROM development_projects
         WHERE id=$1 AND "ownerId"=$2`,[id,ownerId])).rows[0] ?? null;
     },
+    async findById(id) {
+      return (await pool.query<DevelopmentProject>(`SELECT ${projectColumns} FROM development_projects
+        WHERE id=$1`, [id])).rows[0] ?? null;
+    },
+    async listOtherOwners(user) {
+      return (await pool.query<DevelopmentProject>(`SELECT ${projectColumns} FROM development_projects
+        WHERE "ownerId"<>$1 ORDER BY "createdAt" DESC,id DESC`, [user])).rows;
+    },
     async create(project,initial,files) {
       if (initial.projectId !== project.id) throw new Error("Initial version does not belong to the project");
       await transaction(async client => {

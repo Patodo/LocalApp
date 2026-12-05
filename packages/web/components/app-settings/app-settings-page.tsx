@@ -40,6 +40,7 @@ type DataState = {
 import { CoDevelopers } from "./co-developers";
 import { AppAgentSettings } from "./agent-settings";
 import { AppIconSettings } from "./app-icon-settings";
+import { SourceDownloadButton } from "./source-download-button";
 
 type Tab = "developers" | "agent" | "info" | "general" | "access" | "database" | "notify" | "data" | "manage";
 
@@ -201,6 +202,13 @@ export function AppSettingsPage({ name }: { name: string }) {
     {tab === "agent" && <AppAgentSettings appId={`${settings.app.userId}/${settings.app.name}`} />}
     {tab === "info" && <section className="space-y-5">
       <AppIconSettings key={name} owner={settings.app.userId} name={settings.app.name}/>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-4">
+        <div>
+          <h2 className="text-sm font-semibold">应用源码</h2>
+          <p className="text-sm text-muted-foreground">下载平台托管的源码，在本地继续开发。</p>
+        </div>
+        <SourceDownloadButton owner={settings.app.userId} name={settings.app.name} />
+      </div>
       <dl className="grid gap-x-8 gap-y-4 sm:grid-cols-2"><Info label="应用名称" value={settings.app.name}/><Info label="所有者" value={settings.app.userId}/><Info label="创建时间" value={new Date(settings.app.createdAt).toLocaleString()}/><Info label="更新时间" value={new Date(settings.app.updatedAt).toLocaleString()}/><Info label="当前版本" value={`v${settings.app.currentVersion}`}/><Info label="版本数量" value={String(settings.app.versionCount)}/></dl>
       <div><h2 className="mb-2 text-sm font-semibold">版本历史</h2><div className="divide-y border-y">{settings.app.versions.slice().reverse().map((version) => <div key={version.version} className="flex flex-wrap justify-between gap-2 py-3 text-sm"><span className="font-medium">v{version.version}</span><span className="text-muted-foreground">{new Date(version.createdAt).toLocaleString()} · {version.fileCount} 个文件 · {formatSize(version.totalSize)}</span></div>)}</div></div>
     </section>}

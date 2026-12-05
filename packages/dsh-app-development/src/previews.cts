@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomUUID, randomBytes, createHash } from "node:crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import { ProjectStore, DevelopmentError } from "./projects.cjs";
+import { ProjectStore, DevelopmentError, canDevelopApplication } from "./projects.cjs";
 import { readReleaseBuild, type ReleaseBuildStore } from "./releases.cjs";
 import { inspectAppPackage } from "@localapp/dsh-app-platform/app-package";
 import { installAppPackage } from "@localapp/dsh-app-platform/app-installer";
@@ -15,6 +15,7 @@ export interface Preview {
   id: string;
   projectId?: string;
   productionOwner?: string;
+  developer?: string;
   postgres?: boolean;
   platformOrigin?: string;
   dataMode?: "test" | "production";
@@ -105,6 +106,7 @@ export class DevelopmentPreviews {
         id: previewId, verification, buildId,
         projectId: id,
         productionOwner: project.ownerId,
+        developer: user,
         postgres: Boolean(this.host.postgres),
         platformOrigin: main.origin,
         dataMode: "test",
@@ -132,16 +134,19 @@ export class DevelopmentPreviews {
     return this.listOwned(project.id, user);
   }
   private listOwned(projectId: string, user: string) {
-    return [...this.previews.values()].filter(preview=>preview.projectId===projectId&&preview.productionOwner===user&&preview.expires>Date.now()).map(preview=>({id:preview.id,buildId:preview.buildId,verification:!!preview.verification,expiresAt:new Date(preview.expires).toISOString()})).reverse();
+    return [...this.previews.values()].filter(preview=>preview.projectId===projectId&&(preview.developer ?? preview.productionOwner)===user&&preview.expires>Date.now()).map(preview=>({id:preview.id,buildId:preview.buildId,verification:!!preview.verification,expiresAt:new Date(preview.expires).toISOString()})).reverse();
   }
   async setDataMode(projectId: string | undefined, user: string, previewId: string, mode: "test" | "production", writeSource: "test" | "production" = "test") {
     const preview = this.previews.get(previewId);
     if (!preview?.projectId) throw new DevelopmentError("预览已结束", 404);
     const project = await this.projects.getAsync(projectId ?? preview.projectId, user);
-    if (preview.projectId !== project.id || preview.productionOwner !== user || preview.expires < Date.now())
+    if (preview.projectId !== project.id || (preview.developer ?? preview.productionOwner) !== user || preview.expires < Date.now())
       throw new DevelopmentError("预览已结束", 404);
-    if ((mode === "production" || writeSource === "production") && !readPageMeta(this.dataDir, project.ownerId, project.name))
-      throw new DevelopmentError("应用尚未上线，没有生产数据", 409);
+    if (mode === "production" || writeSource === "production") {
+      if (project.ownerId !== user) throw new DevelopmentError("只有应用所有者可以使用生产数据", 403);
+      if (!readPageMeta(this.dataDir, project.ownerId, project.name))
+        throw new DevelopmentError("应用尚未上线，没有生产数据", 409);
+    }
     if(preview.verification && (mode !== "test" || writeSource !== "test"))throw new DevelopmentError("自动验收只能使用测试数据",403);
     preview.dataMode = mode;
     preview.readSource = mode;
@@ -156,7 +161,8 @@ export class DevelopmentPreviews {
     const preview = this.previews.get(previewId);
     if (!preview?.projectId) throw new DevelopmentError("预览已结束", 404);
     const project = await this.projects.getAsync(preview.projectId, user);
-    if (preview.productionOwner !== user || preview.expires < Date.now()) throw new DevelopmentError("预览已结束", 404);
+    if ((preview.developer ?? preview.productionOwner) !== user || preview.expires < Date.now()) throw new DevelopmentError("预览已结束", 404);
+    if (project.ownerId !== user) throw new DevelopmentError("只有应用所有者可以复制生产数据", 403);
     if (!readPageMeta(this.dataDir, project.ownerId, project.name)) throw new DevelopmentError("应用尚未上线，没有生产数据", 409);
     if (preview.postgres) {
       if (!this.host.postgres?.copyData) throw new DevelopmentError("PostgreSQL 预览数据复制尚未配置", 503);
@@ -234,6 +240,9 @@ export class DevelopmentPreviews {
       }
       if (preview.expires < Date.now())
         return reply.code(410).send({ success: false, error: "预览已过期" });
+      if (preview.developer && preview.productionOwner && preview.developer !== preview.productionOwner &&
+          !canDevelopApplication(this.dataDir, preview.productionOwner, preview.app, preview.developer))
+        return reply.code(404).send({ success: false, error: "预览已结束" });
       reply.header("Referrer-Policy", "same-origin");
       reply.header("Cache-Control", "no-store");
       if (url.pathname === "/__development/open") {

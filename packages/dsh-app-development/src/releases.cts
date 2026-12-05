@@ -28,11 +28,11 @@ export class DevelopmentReleases {
   ) {}
   target(project: string, user: string) {
     const p = this.projects.get(project, user);
-    return this.targetVersion(user, p.name);
+    return this.targetVersion(p.ownerId, p.name);
   }
   async targetAsync(project: string, user: string) {
     const p = await this.projects.getAsync(project, user);
-    return this.targetVersion(user, p.name);
+    return this.targetVersion(p.ownerId, p.name);
   }
   private targetVersion(user: string, name: string) {
     return { version: readPageMeta(this.dataDir, user, name)?.currentVersion ?? 0 };
@@ -59,20 +59,22 @@ export class DevelopmentReleases {
         throw new DevelopmentError("发布标识已用于其他构建", 409);
       return previous;
     }
-    const target = user + "/" + p.name;
+    const target = p.ownerId + "/" + p.name;
     if (this.publishing.has(target))
       throw new DevelopmentError("应用正在发布", 409);
     this.publishing.add(target);
     try {
-      if (this.targetVersion(user, p.name).version !== expected)
+      if (this.targetVersion(p.ownerId, p.name).version !== expected)
         throw new DevelopmentError("正式应用版本已改变，请重新检查", 409);
       const inspected = await inspectAppPackage(b.packagePath);
       if (inspected.digest !== b.sha256 || inspected.name !== p.name)
         throw new DevelopmentError("构建包或应用身份已改变");
+      await this.projects.getAsync(project, user);
       const result = await installAppPackage({
         dataDir: this.dataDir,
           verifyPostgresMigrations: this.verifyPostgresMigrations,
-        ownerId: user,
+        ownerId: p.ownerId,
+        uploaderId: user,
         packagePath: b.packagePath,
         expectedLocalVersion: expected,
       });
@@ -81,7 +83,7 @@ export class DevelopmentReleases {
         sourceVersion: b.sourceVersion,
         digest: b.sha256,
         version: result.localVersion,
-        url: `/${user}/${p.name}/`,
+        url: `/${p.ownerId}/${p.name}/`,
         createdAt: new Date().toISOString(),
         userId: user,
       };

@@ -72,7 +72,12 @@ export async function registerApplicationFavorites(app: FastifyInstance, host: A
     if (!userId) return;
     const { limit } = req.query as { limit?: string };
     const n = Math.min(Math.max(parseInt(limit ?? "10", 10) || 10, 1), 50);
-    const data = await listRecentVisits(userId, n);
+    const data = (await listRecentVisits(userId, n)).map(visit => ({
+      ...visit,
+      lastVisitedAt: /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(visit.lastVisitedAt)
+        ? visit.lastVisitedAt.replace(" ", "T") + "Z"
+        : visit.lastVisitedAt,
+    }));
     return { success: true, data };
   });
 }

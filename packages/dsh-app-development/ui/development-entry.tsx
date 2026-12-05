@@ -1,12 +1,12 @@
 "use client";
 
 import { useEffect, useState, type ReactNode } from "react";
-import { FolderCode, Settings2 } from "lucide-react";
+import { Download, FolderCode, Settings2 } from "lucide-react";
 import { Button } from "@localapp/ui/button";
 import { Card, CardContent } from "@localapp/ui/card";
 import { ChoiceSelect } from "@localapp/ui/choice-select";
 
-type Project = { id: string; name: string };
+type Project = { id: string; name: string; ownerId?: string; shared?: boolean };
 type Provider = { id: string; name: string; model: string };
 
 async function read(url: string, signal?: AbortSignal) {
@@ -26,6 +26,7 @@ export function NativeDevelopmentEntry({ createAction }: { createAction?: ReactN
   const [retry, setRetry] = useState(0);
   const [workspace, setWorkspace] = useState<{ url: string; error?: string }>();
   const workspaceUrl = project && provider ? `/api/development/projects/${encodeURIComponent(project)}/native/${encodeURIComponent(provider)}/` : "";
+  const selectedProject = projects.find(item => item.id === project);
   const workspaceStatus = workspace?.url === workspaceUrl ? workspace : undefined;
 
   useEffect(() => {
@@ -77,7 +78,12 @@ export function NativeDevelopmentEntry({ createAction }: { createAction?: ReactN
       </CardContent>
     </Card>}
     {ready && project && <div className="flex flex-wrap items-center gap-2">
-      <ChoiceSelect label="开发应用" value={project} options={projects.map(item => ({ value: item.id, label: item.name }))} onValueChange={setProject} />
+      <ChoiceSelect label="开发应用" value={project} options={projects.map(item => ({ value: item.id, label: item.shared ? `${item.ownerId}/${item.name}` : item.name }))} onValueChange={setProject} />
+      {selectedProject?.shared && selectedProject.ownerId && <Button variant="outline" size="sm" asChild>
+        <a href={`/api/development/apps/${encodeURIComponent(selectedProject.ownerId)}/${encodeURIComponent(selectedProject.name)}/source.zip`} download>
+          <Download />下载源码 ZIP
+        </a>
+      </Button>}
       {providers.length > 0 && <ChoiceSelect label="开发模型" value={provider} options={providers.map(item => ({ value: item.id, label: `${item.name} · ${item.model}` }))} onValueChange={setProvider} />}
     </div>}
     {ready && project && !provider && <Card className="shadow-none"><CardContent className="space-y-3 px-5 py-6">

@@ -777,6 +777,9 @@ importers:
       '@localapp/ui':
         specifier: workspace:*
         version: link:../ui
+      archiver:
+        specifier: 8.0.0
+        version: 8.0.0
       lucide-react:
         specifier: ^0.556.0
         version: 0.556.0(react@18.3.1)
@@ -793,6 +796,9 @@ importers:
       '@localapp/sdk-agent':
         specifier: workspace:*
         version: link:../sdk-agent
+      '@types/archiver':
+        specifier: 8.0.0
+        version: 8.0.0
       '@types/node':
         specifier: ^25.9.1
         version: 25.9.1

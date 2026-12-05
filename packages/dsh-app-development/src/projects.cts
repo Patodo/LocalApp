@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Database } from "sql.js";
 export interface DevelopmentPersistence { database(): Database; flush(): void; }
 import { resolveWorkspacePath } from "@localapp/dsh-app-platform/workspace-path";
+import { getPageMetaPath, type PageMeta } from "@localapp/dsh-app-platform/page-storage";
 import { validateName } from "@localapp/dsh-app-platform/validate-name";
 
 export class DevelopmentError extends Error {
@@ -39,6 +40,8 @@ export interface SourceVersion {
 export interface ProjectMetadata {
   list(ownerId: string): Promise<DevelopmentProject[]>;
   get(id: string, ownerId: string): Promise<DevelopmentProject | null>;
+  findById?(id: string): Promise<DevelopmentProject | null>;
+  listOtherOwners?(user: string): Promise<DevelopmentProject[]>;
   create(project: DevelopmentProject, initial: SourceVersion, files: string): Promise<void>;
   rename(id: string, ownerId: string, name: string): Promise<boolean>;
   versions(id: string, ownerId: string): Promise<SourceVersion[]>;
@@ -84,6 +87,16 @@ function allowed(relative: string) {
     !relative.startsWith(".localapp/")
   );
 }
+export function canDevelopApplication(dataDir: string, owner: string, name: string, user: string): boolean {
+  if (owner === user) return true;
+  if (!user || !/^[a-zA-Z0-9_-]{1,80}$/.test(owner) || validateName(name)) return false;
+  try {
+    const meta = JSON.parse(fs.readFileSync(getPageMetaPath(dataDir, owner, name), "utf8")) as PageMeta;
+    return meta?.userId === owner && Array.isArray(meta.coDevelopers) && meta.coDevelopers.includes(user);
+  } catch {
+    return false;
+  }
+}
 export class ProjectStore {
 private rows<T>(sql: string, args: string[] = []): T[] {
   const stmt = this.persistence.database().prepare(sql);
@@ -100,7 +113,7 @@ private rows<T>(sql: string, args: string[] = []): T[] {
   readonly directory: string;
   private readonly locks = new Map<string, symbol>();
   constructor(
-    dataDir: string,
+    private readonly dataDir: string,
     private readonly persistence: DevelopmentPersistence,
     private readonly metadata?: ProjectMetadata,
   ) {
@@ -125,10 +138,23 @@ CREATE TABLE IF NOT EXISTS development_versions(id TEXT PRIMARY KEY, projectId T
     if (!this.metadata) return this.list(ownerId, includeDrafts);
     return (await this.metadata.list(ownerId)).filter(project => includeDrafts || this.isReady(project));
   }
-  async getAsync(id: string, ownerId: string) {
-    if (!this.metadata) return this.get(id, ownerId);
-    const project = await this.metadata.get(id, ownerId);
-    if (!project) throw new DevelopmentError("Project not found", 404);
+  private sharedWith(project: DevelopmentProject, user: string) {
+    return canDevelopApplication(this.dataDir, project.ownerId, project.name, user) && this.isReady(project);
+  }
+  async listAccessibleAsync(user: string) {
+    const own = await this.listAsync(user);
+    const candidates = this.metadata
+      ? await this.metadata.listOtherOwners?.(user) ?? []
+      : this.rows<DevelopmentProject>("SELECT * FROM development_projects WHERE ownerId<>? ORDER BY createdAt DESC", [user]);
+    return [...own, ...candidates.filter(project => this.sharedWith(project, user))];
+  }
+  async getAsync(id: string, user: string) {
+    const project = this.metadata
+      ? await this.metadata.get(id, user) ?? await this.metadata.findById?.(id)
+      : this.rows<DevelopmentProject>("SELECT * FROM development_projects WHERE id=?", [id])[0];
+    if (!project || (project.ownerId !== user && !this.sharedWith(project, user))) {
+      throw new DevelopmentError("Project not found", 404);
+    }
     return project;
   }
   async workspaceAsync(id: string, ownerId: string) {
@@ -344,9 +370,9 @@ CREATE TABLE IF NOT EXISTS development_versions(id TEXT PRIMARY KEY, projectId T
     );
   }
   async versionsAsync(id: string, user: string) {
-    if (!this.metadata) return this.versions(id, user);
-    await this.getAsync(id, user);
-    return this.metadata.versions(id, user);
+    const project = await this.getAsync(id, user);
+    if (!this.metadata) return this.versions(id, project.ownerId);
+    return this.metadata.versions(id, project.ownerId);
   }
   snapshot(id: string, user: string, message: string) {
     const { version: v, encoded } = this.captureVersion(this.workspace(id, user), id, message);
@@ -375,15 +401,16 @@ CREATE TABLE IF NOT EXISTS development_versions(id TEXT PRIMARY KEY, projectId T
     return { version, encoded };
   }
   async snapshotAsync(id: string, user: string, message: string) {
-    if (!this.metadata) return this.snapshot(id, user, message);
-    const root = await this.workspaceAsync(id, user);
+    const project = await this.getAsync(id, user);
+    if (!this.metadata) return this.snapshot(id, project.ownerId, message);
+    const root = path.join(this.directory, id, "workspace");
     const { version, encoded } = this.captureVersion(root, id, message);
-    return this.metadata.snapshot(version, user, encoded);
+    return this.metadata.snapshot(version, project.ownerId, encoded);
   }
   async versionFilesAsync(id: string, user: string, version: string): Promise<Record<string, SourceFile>> {
-    if (!this.metadata) return this.versionFiles(id, user, version);
-    await this.getAsync(id, user);
-    const files = await this.metadata.versionFiles(id, user, version);
+    const project = await this.getAsync(id, user);
+    if (!this.metadata) return this.versionFiles(id, project.ownerId, version);
+    const files = await this.metadata.versionFiles(id, project.ownerId, version);
     if (files === null) throw new DevelopmentError("源码版本不存在", 404);
     return JSON.parse(files);
   }
@@ -410,8 +437,9 @@ CREATE TABLE IF NOT EXISTS development_versions(id TEXT PRIMARY KEY, projectId T
     return this.snapshot(id, user, "恢复源码");
   }
   async restoreAsync(id: string, user: string, version: string) {
-    if (!this.metadata) return this.restore(id, user, version);
-    const root = await this.workspaceAsync(id, user);
+    const project = await this.getAsync(id, user);
+    if (!this.metadata) return this.restore(id, project.ownerId, version);
+    const root = path.join(this.directory, id, "workspace");
     const unlock = this.lockWorkspace(id);
     try {
       const files = await this.versionFilesAsync(id, user, version);
@@ -469,8 +497,8 @@ CREATE TABLE IF NOT EXISTS development_versions(id TEXT PRIMARY KEY, projectId T
     }
   }
   async replaceSourceAsync(id: string, user: string, files: Record<string, SourceFile>, expectedDigest: string) {
-    if (!this.metadata) return this.replaceSource(id, user, files, expectedDigest);
     const project = await this.getAsync(id, user);
+    if (!this.metadata) return this.replaceSource(id, project.ownerId, files, expectedDigest);
     const unlock = this.lockWorkspace(id);
     try {
       const replacement = this.stageReplacement(project, files, expectedDigest);

@@ -9,10 +9,11 @@ export interface DevelopmentProjectHost {
 export function registerDevelopmentProjects(app: FastifyInstance, host: DevelopmentProjectHost) {
   const projects = host.projects;
   const base = "/api/development/projects";
-  app.get(base, async (req) => ({
-    success: true,
-    data: await projects.listAsync(host.user(req)),
-  }));
+  app.get(base, async (req) => {
+    const user = host.user(req);
+    const data = await projects.listAccessibleAsync(user);
+    return { success: true, data: data.map(project => ({ ...project, shared: project.ownerId !== user })) };
+  });
   app.post<{ Body: { name: string } }>(base, async (req, reply) => {
     if (!req.body || typeof req.body.name !== "string")
       throw new DevelopmentError("请输入项目名称");
