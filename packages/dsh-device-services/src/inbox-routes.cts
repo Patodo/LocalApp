@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
 import type { DeliveryPage } from "@localapp/dsh-device-services/notification-delivery";
 import type { InboxItem, InboxPage } from "@localapp/dsh-device-services/notifications";
 export interface ApplicationInboxHost {
-  listInbox(userId: string, options: { limit: number; cursor?: string; unreadOnly: boolean }): InboxPage | Promise<InboxPage>;
+  listInbox(userId: string, options: { limit: number; cursor?: string; unreadOnly: boolean; source?: { owner: string; app: string } }): InboxPage | Promise<InboxPage>;
   getUnreadCount(userId: string): number | Promise<number>;
   markRead(userId: string, id: string): InboxItem | null | Promise<InboxItem | null>;
   softDelete(userId: string, id: string): boolean | Promise<boolean>;
@@ -82,15 +82,18 @@ export async function registerApplicationInbox(app: FastifyInstance, host: Appli
     const userId = await requireRequestUser(req, reply);
     if (!userId) return;
 
-    const { limit, cursor, unreadOnly } = req.query as {
+    const { limit, cursor, unreadOnly, owner, app: appName } = req.query as {
       limit?: string;
       cursor?: string;
       unreadOnly?: string;
+      owner?: string;
+      app?: string;
     };
     const page = await listInbox(userId, {
       limit: limit ? parseInt(limit, 10) : 20,
       cursor: cursor || undefined,
       unreadOnly: unreadOnly === "true",
+      source: typeof owner === "string" && owner && typeof appName === "string" && appName ? { owner, app: appName } : undefined,
     });
     return { success: true, data: page };
   });

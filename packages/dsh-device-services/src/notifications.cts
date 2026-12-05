@@ -102,7 +102,7 @@ export class NotificationStore {
    */
   listInbox(
     userId: string,
-    options: { limit?: number; cursor?: string; unreadOnly?: boolean } = {},
+    options: { limit?: number; cursor?: string; unreadOnly?: boolean; source?: { owner: string; app: string } } = {},
   ): InboxPage {
     const limit = Math.min(Math.max(options.limit ?? 20, 1), 100);
     const db = this.host.database();
@@ -117,6 +117,10 @@ export class NotificationStore {
       const [createdAt, id] = decoded.split("|");
       conditions.push("(created_at < ? OR (created_at = ? AND id < ?))");
       params.push(createdAt, createdAt, id);
+    }
+    if (options.source) {
+      conditions.push("app_owner = ? AND app_name = ?");
+      params.push(options.source.owner, options.source.app);
     }
     params.push(String(limit + 1));
     const sql = `SELECT ${INBOX_COLUMNS} FROM notifications

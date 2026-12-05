@@ -6,7 +6,7 @@ import { rasterImageType } from "../lib/raster-image.js";
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const fingerprint = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
-const kinds = ["app", "title", "image", "text", "recent", "favorites", "create", "market", "develop", "manage", "welcome", "launch", "my-apps", "home-recent", "home-favorites", "home-footer", "system-notices"];
+const kinds = ["app", "title", "image", "text", "recent", "favorites", "create", "market", "develop", "manage", "welcome", "launch", "my-apps", "home-recent", "home-favorites", "home-footer", "system-notices", "inbox"];
 
 const tileList = {
   type: "array", maxItems: 200, items: {

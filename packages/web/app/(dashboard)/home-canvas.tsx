@@ -11,12 +11,14 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSub, D
 import { Input } from "@/components/ui/input";
 import { LocalDevelopmentDialog } from "@/components/local-development-guide";
 import { CreateApplicationDialog } from "@/components/development/create-application-dialog";
+import { InboxPreview } from "@/components/shell/inbox-preview";
 import { SystemNoticeCard } from "./system-notice-card";
 import { SystemHome, type SystemHomeSection } from "./system-home";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import "./home-canvas.css";
 
 const components = {
+  inbox: { label: "收件箱", icon: BellRing },
   "system-notices": { label: "系统通知", icon: BellRing },
   welcome: { label: "工作台标题", icon: Heading },
   launch: { label: "开发引导", icon: Plus },
@@ -75,8 +77,9 @@ const systemSections = {
   "my-apps": { block: "my-apps", rect: [0, 440, 1120, 232] },
   "home-recent": { block: "recent", rect: [0, 696, 548, 292] },
   "home-favorites": { block: "favorites", rect: [572, 696, 548, 292] },
-  "home-footer": { block: "home-footer", rect: [0, 1012, 1120, 48] },
-} satisfies Record<string, { block: SystemHomeSection | "system-notices"; rect: [number, number, number, number] }>;
+  inbox: { block: "inbox", rect: [0, 1012, 548, 252] },
+  "home-footer": { block: "home-footer", rect: [0, 1288, 1120, 48] },
+} satisfies Record<string, { block: SystemHomeSection | "system-notices" | "inbox"; rect: [number, number, number, number] }>;
 type SystemKind = keyof typeof systemSections;
 function isSystemKind(kind: Kind): kind is SystemKind {
   return Object.hasOwn(systemSections, kind);
@@ -821,7 +824,7 @@ function CanvasTileContent({ tile, user, recent, favorites, editing = false, sel
     {tile.kind === "app" && <ArrowUpRight size={14} className="ml-auto text-muted-foreground"/>}
   </>;
   return <>
-    {section ? <div className="home-canvas-system-block" inert={editing}>{section === "system-notices" ? <SystemNoticeCard/> : <SystemHome user={user} block={section}/>}</div> : <>
+    {section ? <div className="home-canvas-system-block" inert={editing}>{section === "system-notices" ? <SystemNoticeCard/> : section === "inbox" ? <InboxPreview/> : <SystemHome user={user} block={section}/>}</div> : <>
           {!editing && (tile.kind === "text" || tile.kind === "image") ?
             <div className="home-canvas-card-title">{label}</div> :
             <Button variant="ghost" className="home-canvas-card-title"

@@ -9,7 +9,7 @@ export class PostgresInboxStore {
 
   async listInbox(
     userId: string,
-    options: { limit?: number; cursor?: string; unreadOnly?: boolean } = {},
+    options: { limit?: number; cursor?: string; unreadOnly?: boolean; source?: { owner: string; app: string } } = {},
   ): Promise<InboxPage> {
     const limit = Math.min(Math.max(Number.isSafeInteger(options.limit) ? options.limit! : 20, 1), 100);
     const parameters: Array<string | number | null> = [userId, limit + 1];
@@ -19,6 +19,10 @@ export class PostgresInboxStore {
       const [createdAt, id] = Buffer.from(options.cursor, "base64").toString("utf8").split("|");
       conditions += " AND (created_at, id) < ($3, $4)";
       parameters.push(createdAt, id ?? null);
+    }
+    if (options.source) {
+      conditions += ` AND app_owner = $${parameters.length + 1} AND app_name = $${parameters.length + 2}`;
+      parameters.push(options.source.owner, options.source.app);
     }
     const { rows } = await this.pool.query<InboxItem>(
       `SELECT ${columns} FROM notifications WHERE ${conditions} ORDER BY created_at DESC, id DESC LIMIT $2`,

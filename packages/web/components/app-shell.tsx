@@ -49,6 +49,7 @@ const profileNavItems = [
   { href: "/my/development", label: "应用开发", icon: FolderKanban },
   { href: "/my/tasks", label: "任务", icon: ListChecks },
   { href: "/my/device-actions", label: "本机动作", icon: Cpu },
+  { href: "/inbox", label: "收件箱", icon: BellRing },
   { href: "/my/device-notifications", label: "设备通知", icon: BellRing },
   { href: "/my/apps", label: "我的应用", icon: Package },
   { href: "/my/keys", label: "API 密钥", icon: Key },
@@ -182,6 +183,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   );
 
   const isDevelopment = pathname === "/my/development";
+  const isInbox = pathname === "/inbox";
 
   const sidebar = (
     <aside
@@ -285,7 +287,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         </div>
 
         <div className={`flex-1 min-h-0 overflow-auto ${isPublicHome ? "home-shell-scroll" : ""}`}>
-          <div className={`mx-auto max-w-[1600px] p-4 md:p-6 ${isPublicHome ? "home-shell-page" : ""} ${isDevelopment ? "flex min-h-full flex-col" : ""}`}>{children}</div>
+          <div className={`${isInbox ? "flex h-full min-h-0 w-full flex-col p-3 md:p-4" : "mx-auto max-w-[1600px] p-4 md:p-6"} ${isPublicHome ? "home-shell-page" : ""} ${isDevelopment ? "flex min-h-full flex-col" : ""}`}>{children}</div>
         </div>
       </main>
     </div>
