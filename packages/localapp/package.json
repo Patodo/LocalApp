@@ -1,6 +1,6 @@
 {
   "name": "@patodo/localapp",
-  "version": "0.8.14",
+  "version": "0.8.15",
   "description": "LocalApp command-line interface",
   "license": "MIT",
   "repository": {
