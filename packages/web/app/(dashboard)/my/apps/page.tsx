@@ -65,9 +65,10 @@ export default function ProfileApps() {
     </div>
     {loading ? <p role="status" className="text-sm text-muted-foreground">正在加载应用…</p> :
       !visible.length && !visibleShadows.length && <p className="rounded-lg border px-4 py-8 text-center text-sm text-muted-foreground">{query ? "我的应用中没有匹配结果" : "暂无应用"}</p>}
-    {(visible.length > 0 || visibleShadows.length > 0) && <div className="grid gap-3 lg:grid-cols-2 2xl:grid-cols-3">
+    {!loading && (visible.length > 0 || visibleShadows.length > 0) && <div className="grid gap-3 lg:grid-cols-2 2xl:grid-cols-3">
       {visible.map(page => {
         const label = page.lifecycleStatus === "online" ? "打开应用" : "查看下线页";
+        const accessibleLabel = page.lifecycleStatus === "online" ? `打开 ${page.name}` : `查看 ${page.name} 下线页`;
         return <Card key={page.name} className="flex min-w-0 flex-col gap-3 p-4">
           <div className="flex min-w-0 items-start gap-3">
             <AppIcon owner={page.userId} name={page.name} className="!size-10 !text-sm" />
@@ -81,7 +82,7 @@ export default function ProfileApps() {
           <div className="mt-auto flex flex-wrap items-center gap-2 border-t pt-3">
             <span className="mr-auto text-xs text-muted-foreground">版本 {page.currentAppVersion || page.currentVersion}</span>
             <Button asChild variant="ghost" size="sm"><Link href={`/my/apps/${encodeURIComponent(page.name)}/settings`} aria-label={`${page.name} 设置`}><Settings/>设置</Link></Button>
-            <Button asChild variant="outline" size="sm"><Link href={`/${encodeURIComponent(page.userId)}/${encodeURIComponent(page.name)}/`} aria-label={`${label} ${page.name}`}><ExternalLink/>{label}</Link></Button>
+            <Button asChild variant="outline" size="sm"><Link href={`/${encodeURIComponent(page.userId)}/${encodeURIComponent(page.name)}/`} aria-label={accessibleLabel}><ExternalLink/>{label}</Link></Button>
           </div>
         </Card>;
       })}
@@ -99,6 +100,6 @@ export default function ProfileApps() {
         </div>
       </Card>)}
     </div>}
-    <SharedApps query={query}/>
+    {!loading && <SharedApps query={query}/>}
   </div>;
 }
