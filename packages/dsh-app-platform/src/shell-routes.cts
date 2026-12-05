@@ -45,7 +45,7 @@ export async function registerApplicationShell(app: FastifyInstance, host: Appli
           .replace(/\\"platform-shell\\",\\"placeholder\\",\\"placeholder\\"/g, `\\"platform-shell\\",\\"${userId}\\",\\"${name}\\"`)
           .replace(/\[\\"userId\\",\\"placeholder\\"/g, `[\\"userId\\",\\"${userId}\\"`)
           .replace(/\[\\"name\\",\\"placeholder\\"/g, `[\\"name\\",\\"${name}\\"`);
-        html = injectNativeShellMetadata(html, userId, name);
+        html = injectNativeShellMetadata(html, userId, name, meta.name || name);
         reply.type("text/html").send(html);
       } catch {
         reply.status(404).send({ success: false, error: "Shell not built. Run build:web first." });
@@ -55,7 +55,14 @@ export async function registerApplicationShell(app: FastifyInstance, host: Appli
 
 }
 
-function injectNativeShellMetadata(html: string, userId: string, name: string): string {
+export { applicationPageIcon } from "./app-monogram.cjs";
+
+function injectNativeShellMetadata(html: string, userId: string, name: string, title: string): string {
+  const iconUrl = `/api/app-icons/${encodeURIComponent(userId)}/${encodeURIComponent(name)}?fallback=1`;
+  const head = `<title>${escapeHtmlAttr(title)}</title><link rel="icon" href="${iconUrl}">`;
+  html = html.replace(/<head>([\s\S]*?)<\/head>/i, (_match, contents: string) =>
+    `<head>${contents.replace(/<title>[\s\S]*?<\/title>/gi, "").replace(/<link\b(?=[^>]*\brel="(?:shortcut )?icon")[^>]*>/gi, "")}${head}</head>`);
+
   const resourceBase = `/serve/${userId}/${name}/`;
   const marker = [
     `<template data-localapp-native-shell="true"`,

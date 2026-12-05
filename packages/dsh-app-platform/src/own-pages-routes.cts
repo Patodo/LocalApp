@@ -60,7 +60,9 @@ export async function registerOwnApplicationPages(app: FastifyInstance, host: Ow
         pages.push({
           userId: meta.userId,
           name: meta.name,
+          description: meta.description,
           currentVersion: meta.currentVersion,
+          currentAppVersion: meta.currentAppVersion,
           createdAt: meta.createdAt,
           updatedAt: meta.updatedAt,
           lifecycleStatus: getAppLifecycleStatus(meta),

@@ -2,12 +2,13 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Upload } from "lucide-react";
+import { AppIcon } from "@/components/app-icon";
 import { Button } from "@/components/ui/button";
 import { SourceDownloadButton } from "./source-download-button";
 
-type SharedApp = { owner: string; name: string; version: string };
+type SharedApp = { owner: string; name: string; description?: string; version: string };
 
-export function SharedApps() {
+export function SharedApps({ query = "" }: { query?: string }) {
   const [apps, setApps] = useState<SharedApp[]>([]);
   const [target, setTarget] = useState<SharedApp | null>(null);
   const [busy, setBusy] = useState(false);
@@ -47,8 +48,9 @@ export function SharedApps() {
     }
   }
 
-  if (!apps.length && !feedback) return null;
-  return <section className="mt-8 space-y-3">
+  const visible = apps.filter(app => `${app.owner}/${app.name} ${app.description ?? ""}`.toLowerCase().includes(query));
+  if (!visible.length && !feedback) return null;
+  return <section className="space-y-3">
     <h2 className="text-lg font-semibold">共同开发的应用</h2>
     {feedback && <p role={feedback.failed ? "alert" : "status"} className={feedback.failed ? "text-sm text-destructive" : "text-sm"}>{feedback.text}</p>}
     <input ref={input} type="file" accept=".localapp" hidden onChange={event => {
@@ -56,8 +58,15 @@ export function SharedApps() {
       event.target.value = "";
       if (target && file && !busy) void upload(target, file);
     }} />
-    <ul className="divide-y rounded-lg border px-4">{apps.map(app => <li key={`${app.owner}/${app.name}`} className="flex items-center justify-between gap-3 py-3">
-      <div className="min-w-0"><div className="truncate font-medium">{app.owner}/{app.name}</div><p className="text-sm text-muted-foreground">{app.version}</p></div>
+    <ul className="divide-y rounded-lg border px-4">{visible.map(app => <li key={`${app.owner}/${app.name}`} className="flex items-center justify-between gap-3 py-3">
+      <div className="flex min-w-0 items-center gap-3">
+        <AppIcon owner={app.owner} name={app.name} className="!size-10 !text-sm"/>
+        <div className="min-w-0">
+          <div className="break-words font-semibold">{app.name}</div>
+          <p className="truncate text-xs text-muted-foreground">{app.owner}/{app.name} · {app.version}</p>
+          {app.description && <p className="line-clamp-2 text-sm text-muted-foreground" title={app.description}>{app.description}</p>}
+        </div>
+      </div>
       <div className="flex flex-wrap justify-end gap-2">
         <SourceDownloadButton owner={app.owner} name={app.name} />
         <Button variant="outline" size="sm" disabled={busy} onClick={() => { setTarget(app); input.current?.click(); }}><Upload />上传新版本</Button>

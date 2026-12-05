@@ -172,6 +172,14 @@ export function PlatformShell({ userId, name }: { userId: string; name: string }
   const [ready, setReady] = useState(false);
   const [developmentEnabled, setDevelopmentEnabled] = useState<boolean | null>(null);
   const [meta, setMeta] = useState<PageMeta | null>(null);
+  useEffect(() => {
+    const previous = document.title;
+    const appTitle = meta?.userId === userId && meta.name ? meta.name : name;
+    document.title = appTitle;
+    return () => {
+      if (document.title === appTitle) document.title = previous;
+    };
+  }, [userId, name, meta?.userId, meta?.name]);
   useEffect(() => installPreviewPageContext(meta?.developmentParentOrigin,meta?.developmentVerification===true), [meta?.developmentParentOrigin,meta?.developmentVerification]);
   const [favCount, setFavCount] = useState(0);
   const [isFavorited, setIsFavorited] = useState(false);

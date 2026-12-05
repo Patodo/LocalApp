@@ -5,6 +5,7 @@ import { request as httpsRequest } from "node:https";
 import { Readable } from "node:stream";
 import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
 import WebSocket from "ws";
+import { applicationPageIcon } from "@localapp/dsh-app-platform/shell-routes";
 import { resolveAuthSession } from "../lib/auth-sessions.js";
 import { findUserById, listAllUsersBasic } from "../lib/meta-sqlite.js";
 import type { PostgresAuthStore } from "../lib/postgres-auth.js";
@@ -109,7 +110,7 @@ function shell(app: RemoteApp) {
   const base = `/remote/${app.id}/proxy/`;
   const options = JSON.stringify({ baseUrl: base, directoryUrl: `/remote/${app.id}/users` });
   return `<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${escapeHtml(app.title)} · LocalApp</title><link rel="stylesheet" href="/home/remote-app-guide.css"><link rel="stylesheet" href="/home/app-switcher.css"><link rel="icon" href="/home/localapp-icon.svg" type="image/svg+xml">
+<title>${escapeHtml(app.title)}</title><link rel="stylesheet" href="/home/remote-app-guide.css"><link rel="stylesheet" href="/home/app-switcher.css"><link rel="icon" href="data:image/svg+xml,${escapeHtml(encodeURIComponent(applicationPageIcon(app.title)))}" type="image/svg+xml">
 <style>body{margin:0;font:14px system-ui,sans-serif}#localapp-titlebar{user-select:none;-webkit-user-select:none;display:flex;align-items:center;gap:16px;height:48px;padding:0 16px;border-bottom:3px solid;border-image:linear-gradient(90deg,#6366f1,#d946ef,#fb923c) 1}#localapp-title-notice{min-width:0;flex:1;text-align:center}#localapp-title-notice .notice-trigger{display:inline-block;box-sizing:border-box;max-width:100%;padding:5px 10px;border:1px solid currentColor;border-radius:6px;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle;cursor:pointer;user-select:none;-webkit-user-select:none}#localapp-title-notice .notice-full{box-sizing:border-box;margin:56px auto 0;width:min(24rem,calc(100vw - 24px));padding:16px;border:1px solid #d4d4d4;border-radius:16px;background:Canvas;color:CanvasText;text-align:left;box-shadow:0 4px 16px #0002}#localapp-title-notice:has(.notice-full:popover-open) .notice-trigger{opacity:0;pointer-events:none}#localapp-title-notice .notice-full p{user-select:text;-webkit-user-select:text;max-height:40vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}#localapp-title-notice .notice-actions{display:flex;gap:8px}#localapp-title-notice [data-level=info]{color:#075985;background:#f0f9ff}#localapp-title-notice [data-level=success]{color:#065f46;background:#ecfdf5}#localapp-title-notice [data-level=warning]{color:#92400e;background:#fffbeb}#localapp-title-notice [data-level=error]{color:#b91c1c;background:#fef2f2}#remote-app{height:calc(100dvh - 51px);overflow:auto}</style>
 <div class="localapp-titlebar-shell"><div class="localapp-titlebar-track"><div class="localapp-titlebar-row"><header id="localapp-titlebar" data-localapp-notice-ribbon><a href="/">LocalApp</a><button type="button" data-localapp-switcher-trigger aria-expanded="false" aria-controls="localapp-app-switcher"><span class="localapp-remote-app-icon" aria-hidden="true"><img src="/home/localapp-icon.svg" alt=""><img data-upstream-icon hidden alt=""></span>${escapeHtml(app.title)}</button><div id="localapp-title-notice"></div><div id="remote-app-guide-slot" hidden></div></header></div></div>
 <button type="button" class="localapp-titlebar-toggle" data-localapp-titlebar-toggle aria-label="收起应用顶栏" aria-expanded="true" aria-controls="localapp-titlebar"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg></button></div>
@@ -166,7 +167,10 @@ titlebarToggle.addEventListener("click", () => {
 });
 const options = ${options};
 const upstreamIcon = switcherTrigger.querySelector("[data-upstream-icon]");
-upstreamIcon.addEventListener("load", () => { upstreamIcon.hidden = false; });
+upstreamIcon.addEventListener("load", () => {
+  upstreamIcon.hidden = false;
+  document.querySelector('link[rel="icon"]').href = upstreamIcon.src;
+});
 upstreamIcon.src = options.baseUrl + "app-icon.svg";
 options.baseUrl = new URL(options.baseUrl, location.origin).href;
 options.apiBaseUrl = options.baseUrl;

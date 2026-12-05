@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { checkPageAccessAsync } from "@localapp/app-foundation/access-control";
+import { applicationPageIcon } from "@localapp/dsh-app-platform/shell-routes";
 import { rasterImageType } from "../lib/raster-image.js";
 import { getPageDir, readPageMeta } from "@localapp/app-foundation/page-storage";
 
@@ -48,7 +49,7 @@ export async function appIconRoutes(app: FastifyInstance) {
     try { await next; } finally { if (writes.get(file) === next) writes.delete(file); }
   }
 
-  app.get<{ Params: App; Querystring: { source?: string } }>("/api/app-icons/:owner/:name", async (request, reply) => {
+  app.get<{ Params: App; Querystring: { source?: string; fallback?: string } }>("/api/app-icons/:owner/:name", async (request, reply) => {
     reply.header("Cache-Control", "private, no-store").header("X-Content-Type-Options", "nosniff");
     const target = request.params;
     const meta = metaFor(target);
@@ -60,6 +61,9 @@ export async function appIconRoutes(app: FastifyInstance) {
     }
     if (source !== "platform" && await packaged(target, meta.currentVersion)) {
       return reply.redirect(`/serve/${encodeURIComponent(target.owner)}/${encodeURIComponent(target.name)}/app-icon.svg`);
+    }
+    if (request.query.fallback === "1" && !source) {
+      return reply.type("image/svg+xml").send(applicationPageIcon(target.name, target.owner));
     }
     return reply.code(404).send();
   });

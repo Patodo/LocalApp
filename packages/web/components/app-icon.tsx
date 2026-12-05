@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { applicationPageIcon } from "../../dsh-app-platform/src/app-monogram.cjs";
 import "./app-icon.css";
 
 export const appIconPath = (owner: string, name: string) => `/api/app-icons/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`;
@@ -27,13 +28,13 @@ export function useAppIconRevision(owner: string, name: string) {
   return revision;
 }
 
-export function AppIcon({ owner, name, remote }: { owner: string; name: string; remote?: boolean }) {
+export function AppIcon({ owner, name, remote, className }: { owner: string; name: string; remote?: boolean; className?: string }) {
   const revision = useAppIconRevision(owner, name);
   const source = remote ? `/remote/${encodeURIComponent(name)}/proxy/app-icon.svg` : `${appIconPath(owner, name)}?v=${revision}`;
   const [broken, setBroken] = useState("");
-  const letter = (value: string) => Array.from(value.trim())[0]?.toLocaleUpperCase() ?? "?";
-  return <span className="home-app-monogram" aria-hidden="true">
-    <span>{letter(name)}</span><span>{letter(owner)}</span>
+  const fallback = `data:image/svg+xml,${encodeURIComponent(applicationPageIcon(name, owner))}`;
+  return <span className={`home-app-monogram ${className ?? ""}`} aria-hidden="true">
+    <img alt="" src={fallback} draggable={false} />
     {broken !== source && <img key={source} alt="" src={source} loading="lazy" draggable={false} onError={() => setBroken(source)} />}
   </span>;
 }

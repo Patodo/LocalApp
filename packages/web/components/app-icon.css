@@ -12,8 +12,14 @@
   font-size: 11px;
   font-weight: 700;
 }
-.home-app-monogram > span:first-child { color: #425fb9; }
-.home-app-monogram > span:nth-child(2) { color: #a33b70; }
-.dark .home-app-monogram > span:first-child { color: #9eb5ff; }
-.dark .home-app-monogram > span:nth-child(2) { color: #ffa5d0; }
-.home-app-monogram > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: var(--muted); }
+.home-app-monogram > img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.home-app-monogram > img + img {
+  background: var(--muted);
+  border-radius: inherit;
+}
