@@ -50,10 +50,12 @@ export async function copyHarnessDependencies(serverDirectory, outputDirectory) 
       // Unbundled ESM entries keep relative imports; exports alone cannot
       // enumerate everything required to boot the plugin.
       const targets = new Set(Object.values(metadata.exports).map(entry => entry.default));
+      const runtimeSources = new Map();
       for (const file of await fs.readdir(path.join(sourceDirectory, "src"), { recursive: true })) {
-        if (/\.(?:cts|mts)$/.test(file) && !/\.d\.(?:cts|mts)$/.test(file)) {
-          targets.add("./dist/" + file.replace(/\.cts$/, ".cjs").replace(/\.mts$/, ".mjs"));
-        }
+        if (!/\.(?:cts|mts|cjs|mjs)$/.test(file) || /\.d\.(?:cts|mts)$/.test(file)) continue;
+        const target = "./dist/" + file.replace(/\.cts$/, ".cjs").replace(/\.mts$/, ".mjs");
+        targets.add(target);
+        runtimeSources.set(target, path.join("src", file));
       }
       // Always compile from source, never stale workspace dist files.
       for (const target of [...targets].sort()) {
@@ -72,7 +74,7 @@ export async function copyHarnessDependencies(serverDirectory, outputDirectory) 
           continue;
         }
         const commonjs = target.endsWith(".cjs");
-        const source = target.replace(/^\.\/dist\//, "src/").replace(/\.(mjs|cjs|js)$/, (_match, extension) => extension === "cjs" ? ".cts" : extension === "mjs" ? ".mts" : ".ts");
+        const source = runtimeSources.get(target) ?? target.replace(/^\.\/dist\//, "src/").replace(/\.(mjs|cjs|js)$/, (_match, extension) => extension === "cjs" ? ".cts" : extension === "mjs" ? ".mts" : ".ts");
         // AWS's dependency graph contains many overlapping versions. Keep its
         // runtime in this entry, as the former Server bundle did, rather than
         // duplicating the graph under each parent package.
