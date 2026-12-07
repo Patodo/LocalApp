@@ -198,7 +198,7 @@ it("lets only current co-developers upload updates to the owner's existing appli
     expect((await app.inject("/api/me/shared-apps")).json().data).toEqual([]);
     expect((await upload(update)).statusCode).toBe(403);
     actor = "developer";
-    expect((await app.inject("/api/me/shared-apps")).json().data).toEqual([{ owner: "owner", name: "demo", version: "1.0.0", lifecycleStatus: "online" }]);
+    expect((await app.inject("/api/me/shared-apps")).json().data).toEqual([{ owner: "owner", name: "demo", description: "", version: "1.0.0", lifecycleStatus: "online" }]);
     expect((await upload(await build("other", "1.1.0"))).statusCode).toBe(400);
     expect((await upload(update)).statusCode).toBe(201);
     expect((await app.inject("/api/me/apps/demo/versions")).statusCode).toBe(404);
