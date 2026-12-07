@@ -14,6 +14,22 @@ describe("ProfileApps", () => {
     }))));
   });
 
+  it("shows shared applications as full cards with owner-specific settings links", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => new Response(JSON.stringify({
+      success: true,
+      data: url === "/api/me/shared-apps"
+        ? [{ owner: "teammate", name: "demo", description: "共享应用说明", version: "1.2.3", lifecycleStatus: "online" }]
+        : [{ userId: "owner", name: "demo", currentVersion: 1, lifecycleStatus: "online" }],
+    }))));
+    render(React.createElement(ProfileApps));
+    expect(await screen.findByText("共同开发")).toBeInTheDocument();
+    expect(screen.getByText("共享应用说明")).toBeInTheDocument();
+    expect(screen.getByText("版本 1.2.3")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "teammate/demo 设置" })).toHaveAttribute("href", "/my/apps/demo/settings?owner=teammate");
+    expect(screen.getByRole("link", { name: "demo 设置" })).toHaveAttribute("href", "/my/apps/demo/settings");
+    expect(screen.getByRole("link", { name: "打开 teammate/demo" })).toHaveAttribute("href", "/teammate/demo");
+  });
+
   it("shows lifecycle status and links offline apps to their shell status page", async () => {
     render(React.createElement(ProfileApps));
 

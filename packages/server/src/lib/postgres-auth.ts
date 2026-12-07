@@ -48,11 +48,12 @@ export class PostgresAuthStore {
   async listUsers(page: number, limit: number, search: string) {
     const { rows: [result] } = await this.pool.query<{
       total: string;
-      users: Array<Pick<UserRow, "id" | "name" | "role"> & { created_at: string; must_change_password: number }>;
+      users: Array<Pick<UserRow, "id" | "name" | "display_name" | "role"> & { created_at: string; must_change_password: number }>;
     }>(`
       WITH matching AS (
-        SELECT id, name, role, created_at, must_change_password FROM users
+        SELECT id, name, display_name, role, created_at, must_change_password FROM users
         WHERE $1 = '' OR strpos(lower(id), lower($1)) > 0 OR strpos(lower(name), lower($1)) > 0
+          OR strpos(lower(display_name), lower($1)) > 0
       ), page AS (
         SELECT * FROM matching ORDER BY created_at DESC, id ASC LIMIT $2 OFFSET $3
       )
@@ -62,7 +63,7 @@ export class PostgresAuthStore {
     `, [search, limit, (page - 1) * limit]);
     return {
       data: result.users.map(row => ({
-        id: row.id, name: row.name, role: row.role === "admin" ? "admin" as const : "user" as const,
+        id: row.id, name: row.name, displayName: row.display_name, role: row.role === "admin" ? "admin" as const : "user" as const,
         createdAt: row.created_at, mustChangePassword: row.must_change_password === 1,
       })),
       total: Number(result.total),
@@ -140,12 +141,12 @@ export class PostgresAuthStore {
     });
   }
 
-  async provisionUserWithApiKey(id: string, name: string, passwordHash: string, apiKey: string) {
+  async provisionUserWithApiKey(id: string, name: string, passwordHash: string, apiKey: string, displayName: string | null = null) {
     const createdAt = new Date().toISOString();
     const { rows: [row] } = await this.pool.query<UserRow>(`
       WITH inserted AS (
-        INSERT INTO users (id, name, password, provider, role, must_change_password, auth_generation, created_at)
-        VALUES ($1, $2, $3, 'local', 'user', 1, $4, $5)
+        INSERT INTO users (id, name, password, provider, role, must_change_password, auth_generation, created_at, display_name)
+        VALUES ($1, $2, $3, 'local', 'user', 1, $4, $5, $7)
         ON CONFLICT (id) DO NOTHING RETURNING *
       ), issued AS (
         INSERT INTO api_keys (key, user_id, created_at) SELECT $6, id, created_at FROM inserted
@@ -155,7 +156,7 @@ export class PostgresAuthStore {
         ON CONFLICT (group_id, user_id) DO NOTHING
       )
       SELECT ${userColumns} FROM inserted
-    `, [id, name, passwordHash, randomBytes(16).toString("hex"), createdAt, apiKeyStorageValue(apiKey)]);
+    `, [id, name, passwordHash, randomBytes(16).toString("hex"), createdAt, apiKeyStorageValue(apiKey), displayName]);
     if (!row) throw new Error("USER_EXISTS");
     return userRecord(row);
   }

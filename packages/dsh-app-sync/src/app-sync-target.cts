@@ -153,7 +153,7 @@ export class AppSyncTarget {
         const safety = await this.createSafetyBackup(pageDir, previousMeta, ownerId, session.appName, previousDatabaseExisted);
         safetyBackupId = safety.id;
       }
-      const outcome = await this.install({ dataDir: this.dataDir, ownerId, packagePath, preserveTargetAccess: true });
+      const outcome = await this.install({ dataDir: this.dataDir, ownerId, packagePath, expectedName: session.appName, preserveTargetAccess: true });
       if (session.mode === "app-and-data") {
         const currentMeta = readPageMeta(this.dataDir, ownerId, session.appName);
         if (!currentMeta) throw new AppDataError("APP_DATABASE_NOT_FOUND", "Application metadata disappeared during data synchronization");

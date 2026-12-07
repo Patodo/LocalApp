@@ -452,21 +452,9 @@ async function executeNamedSqlUnsafe(
     const sql = postgres?.sqlFor?.(options.kind, options.name, entry.sql) ?? entry.sql;
     const bound = bindSqlParams(sql, params, options.context, postgres ? "postgres" : "sqlite");
     if (postgres) {
-      if (sql !== entry.sql) {
-        assertSqlSafety(options.name, sql, options.kind);
-        const originalParams = extractSqlParams(entry.sql);
-        const replacementParams = extractSqlParams(sql);
-        if (originalParams.size !== replacementParams.size ||
-            [...originalParams].some(name => !replacementParams.has(name))) {
-          throw new Error("PostgreSQL Named SQL translation changed the request parameters");
-        }
-      }
-      validateSqlReferences(contract, options.name, { ...entry, sql });
+      validatePostgresNamedSql(contract, options.name, entry, sql);
       if (options.kind === "query") {
         return await postgres.query(bound.sql, bound.params, effectiveNamedSqlResultBudget(entry, options.resultBudget));
-      }
-      if (!/^(?:INSERT|UPDATE|DELETE)\b/i.test(stripLeadingSqlComments(sql).trimStart())) {
-        throw new Error("PostgreSQL Named SQL mutations must start with INSERT, UPDATE, or DELETE");
       }
       postgres.authorizeMutation?.(options.name, params);
       return await postgres.mutate(bound.sql, bound.params);
@@ -498,6 +486,36 @@ async function executeNamedSqlUnsafe(
     }
     throw err;
   }
+}
+
+function validatePostgresNamedSql(contract: BackendContract, name: string, entry: BackendNamedSql, sql: string): void {
+  if (sql !== entry.sql) {
+    assertSqlSafety(name, sql, entry.kind);
+    const originalParams = extractSqlParams(entry.sql);
+    const replacementParams = extractSqlParams(sql);
+    if (originalParams.size !== replacementParams.size ||
+        [...originalParams].some(param => !replacementParams.has(param))) {
+      throw new Error("PostgreSQL Named SQL translation changed the request parameters");
+    }
+  }
+  validateSqlReferences(contract, name, { ...entry, sql });
+  if (entry.kind === "mutation" && !/^(?:INSERT|UPDATE|DELETE)\b/i.test(stripLeadingSqlComments(sql).trimStart())) {
+    throw new Error("PostgreSQL Named SQL mutations must start with INSERT, UPDATE, or DELETE");
+  }
+}
+
+export function preparePostgresNamedSqlPlan(
+  contract: BackendContract,
+  kind: "query" | "mutation",
+  name: string,
+  sqlFor: NonNullable<NamedSqlPostgresTransaction["sqlFor"]>,
+): { sql: string; parameterCount: number } {
+  const entry = resolveNamedSql(contract, kind, name);
+  const sql = sqlFor(kind, name, entry.sql);
+  validatePostgresNamedSql(contract, name, entry, sql);
+  let parameterCount = 0;
+  const prepared = rewriteNamedParameters(sql, () => `$${++parameterCount}`);
+  return { sql: prepared.trimEnd().replace(/;$/, ""), parameterCount };
 }
 
 function effectiveNamedSqlResultBudget(

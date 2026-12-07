@@ -1,5 +1,6 @@
+import { getAppLifecycleStatus } from "./app-lifecycle.cjs";
 import { AppDataError } from "@localapp/app-foundation/app-data-errors";
-import type { VerifyPostgresAppMigrations } from "./app-installer.cjs";
+import type { VerifyPostgresAppActivation, VerifyPostgresAppMigrations } from "./app-installer.cjs";
 import type {} from "@fastify/multipart";
 import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
 import crypto from "node:crypto";
@@ -19,6 +20,7 @@ import { validateName } from "./validate-name.cjs";
 
 export interface ApplicationInstallHost {
   verifyPostgresMigrations?: VerifyPostgresAppMigrations;
+  verifyPostgresActivation?: VerifyPostgresAppActivation;
   dataDir: string;
   userId(request: unknown): string;
   user(userId: string): { displayName?: string | null } | undefined | null | Promise<{ displayName?: string | null } | undefined | null>;
@@ -106,7 +108,7 @@ export async function registerApplicationInstall(app: FastifyInstance, host: App
           const raw = await fs.promises.readFile(getPageMetaPath(host.dataDir, owner.name, app.name), "utf8");
           const meta = JSON.parse(raw) as PageMeta;
           if (meta.userId === owner.name && meta.coDevelopers?.includes(actor)) {
-            data.push({ owner: owner.name, name: app.name, version: meta.currentAppVersion ?? String(meta.currentVersion) });
+            data.push({ owner: owner.name, name: app.name, description: meta.description, version: meta.currentAppVersion ?? String(meta.currentVersion), lifecycleStatus: getAppLifecycleStatus(meta) });
           }
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
@@ -182,6 +184,7 @@ export async function registerApplicationInstall(app: FastifyInstance, host: App
         ownerId: host.userId(req),
         name: req.params.name,
         localVersion,
+        verifyPostgresActivation: host.verifyPostgresActivation,
       });
       return { success: true, data: outcome };
     } catch (error) {
@@ -194,6 +197,7 @@ export async function registerApplicationInstall(app: FastifyInstance, host: App
     if (nameError) return reply.status(400).send({ success: false, code: "APP_NAME_INVALID", error: nameError });
     try {
       const outcome = await rollbackAppVersion({
+        verifyPostgresActivation: host.verifyPostgresActivation,
         dataDir: host.dataDir,
         ownerId: host.userId(req),
         name: req.params.name,

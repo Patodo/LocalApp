@@ -1,3 +1,4 @@
+import { installAppPackage, type InstallAppPackageInput } from "@localapp/app-foundation/app-installer";
 import { copyPostgresApplicationRows, postgresVerificationStore } from "./lib/postgres-verification.js";
 import { createPostgresDeviceActionStore } from "@localapp/dsh-device-services/desktop-actions-db";
 import { deleteAppObjects } from "./lib/s3-client.js";
@@ -8,7 +9,7 @@ import { postgresTasks } from "./lib/postgres-tasks.js";
 import { postgresWorkspaces } from "./lib/postgres-workspaces.js";
 import { withAppDataMaintenance, withAppDataObjectWrite } from "@localapp/app-foundation/app-data-maintenance";
 import { postgresArchiveSignature } from "./lib/postgres-archive-signature.js";
-import { postgresAppMigrationVerifier } from "./lib/postgres-app-install.js";
+import { postgresAppActivationVerifier, postgresAppMigrationVerifier } from "./lib/postgres-app-install.js";
 import { postgresCrdt } from "./lib/postgres-crdt.js";
 import { postgresIssueContent } from "./lib/postgres-issue-content.js";
 import { postgresIssueSavedViews } from "./lib/postgres-issue-saved-views.js";
@@ -252,6 +253,15 @@ async function registerServerPluginsAndRoutes(
   const { createPluginSuite } = await import("./lib/dsh-plugin-suite.mjs");
   const verifyAppMigrations = postgresIssuePool && postgresApps
     ? postgresAppMigrationVerifier(postgresIssuePool, postgresApps, options.env.LOCALAPP_POSTGRES_MIGRATION_APPROVALS_FILE) : undefined;
+  const installSyncedApp = verifyAppMigrations && postgresApps
+    ? (input: InstallAppPackageInput) => installAppPackage({
+        ...input,
+        // A peer copy without an existing PostgreSQL mapping still uses its SQLite data path.
+        verifyPostgresMigrations: input.expectedName && postgresApps.hasApplication(input.ownerId, input.expectedName)
+          ? verifyAppMigrations : undefined,
+      })
+    : undefined;
+  const verifyAppActivation = postgresApps ? postgresAppActivationVerifier(postgresApps) : undefined;
   const postgresPreviewAvailable = postgresIssuePool && postgresApps && options.env.LOCALAPP_POSTGRES_PROVISIONING_KEY_FILE
     ? (await postgresIssuePool.query<{ available: boolean }>(
       "SELECT to_regprocedure('localapp_app_registry.provision_preview(text,text,text,text)') IS NOT NULL AS available",
@@ -380,6 +390,7 @@ async function registerServerPluginsAndRoutes(
       peerStore: postgresPlatformPool ? new PostgresPeerStore(postgresPlatformPool, secretBox) : undefined,
       jobStore: postgresPlatformPool ? new PostgresSyncJobStore(postgresPlatformPool) : undefined,
       sourceOptions: { usesPostgres: postgresApps?.hasApplication.bind(postgresApps) },
+      install: installSyncedApp,
     }) : undefined;
     return { ...synchronization, deviceNotificationSourceStore };
   })() : undefined;
@@ -389,7 +400,7 @@ async function registerServerPluginsAndRoutes(
     protocol: { dataDir: app.config.dataDir, desktopControlToken: app.config.deviceControlToken, shadowSession, keyOwner: peerKeyOwner, user: peerUser },
     target: platform.syncTarget, authenticateTarget: createSyncTargetAuthentication,
     source: platform.syncSource, userId: request => request.userId,
-    authenticateUser, peers: platform.peerStore, authenticateAdministrator,
+    authenticateUser, peers: platform.peerStore, authenticateAdministrator, install: installSyncedApp,
   });
   if (hasPlatform && options.remoteAppsFile) {
     const { registerRemoteApps } = await import("./routes/remote-apps.js");
@@ -515,7 +526,7 @@ async function registerServerPluginsAndRoutes(
   if (platform) pluginContext.localappApps.registerPackageManagement(app, {
     authenticate: authenticateCliRequest,
     routes: {
-      pages: createApplicationPagesHost(app), upload: createApplicationUploadHost(app, postgresAuth, verifyAppMigrations), install: createApplicationInstallHost(app, postgresAuth, verifyAppMigrations),
+      pages: createApplicationPagesHost(app), upload: createApplicationUploadHost(app, postgresAuth, verifyAppMigrations), install: createApplicationInstallHost(app, postgresAuth, verifyAppMigrations, verifyAppActivation),
       schemas: createApplicationSchemaHost(app), database: createApplicationDatabaseHost(app, postgresApps, options.env.LOCALAPP_POSTGRES_DUMP_COMMAND),
     },
   });

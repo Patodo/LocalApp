@@ -70,6 +70,35 @@ describe("application owner settings API", () => {
     });
   });
 
+  it("allows routine co-developer settings and enforces owner-only actions", async () => {
+    const name = "shared-settings";
+    await createTestPage(app, owner, name);
+    const settings = `/api/me/pages/${name}/settings?owner=${owner}`;
+    const member = `/api/me/apps/${name}/co-developers/settingsother`;
+    const headers = { cookie: otherCookie };
+    const ownerHeaders = { cookie: ownerCookie };
+    expect((await app.inject({ url: settings, headers })).statusCode).toBe(403);
+    expect((await app.inject({ method: "PUT", url: member, headers: ownerHeaders })).statusCode).toBe(200);
+    const read = await app.inject({ url: settings, headers });
+    expect(read.statusCode).toBe(200);
+    expect(read.json().data).toMatchObject({ isOwner: false, app: { name, userId: owner } });
+    const request = (method: "PUT" | "POST" | "DELETE" | "GET", suffix: string, payload?: object) => app.inject({
+      method, url: `/api/me/pages/${name}${suffix}?owner=${owner}`, headers, payload,
+    });
+    const saved = await request("PUT", "/settings/manifest-platform", { description: "shared update" });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json().data.effectiveManifest.description).toBe("shared update");
+    expect((await request("PUT", "/settings/manifest-platform", { pageAccess: { level: "public" } })).statusCode).toBe(403);
+    expect((await request("GET", "/icon")).statusCode).toBe(200);
+    expect((await request("GET", "/data")).statusCode).toBe(200);
+    expect((await request("GET", "/data/export")).statusCode).toBe(403);
+    expect((await request("POST", "/data/factory-reset", { confirmName: name })).statusCode).toBe(403);
+    expect((await request("PUT", "/lifecycle", { status: "offline" })).statusCode).toBe(403);
+    expect((await request("DELETE", "")).statusCode).toBe(403);
+    expect((await app.inject({ method: "DELETE", url: member, headers: ownerHeaders })).statusCode).toBe(200);
+    expect((await app.inject({ url: settings, headers })).statusCode).toBe(403);
+  });
+
   it("saves a validated platform manifest and materializes effective metadata", async () => {
     const response = await fetch(`${baseUrl}/api/me/pages/${pageName}/settings/manifest-platform`, {
       method: "PUT",

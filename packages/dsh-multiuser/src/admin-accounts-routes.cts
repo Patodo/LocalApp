@@ -5,7 +5,7 @@ import type { GroupRoutesHost } from "./groups-routes.cjs";
 import type { GroupRecord, GroupWithMeta } from "./groups.cjs";
 export interface AdministratorAccountsHost extends Pick<AccountServices, "accounts" | "groups"> {
   postgresAccounts?: {
-    provisionUserWithApiKey(id: string, name: string, passwordHash: string, apiKey: string): Promise<{ id: string; name: string; role: string }>;
+    provisionUserWithApiKey(id: string, name: string, passwordHash: string, apiKey: string, displayName?: string | null): Promise<{ id: string; name: string; displayName: string | null; role: string }>;
     findUserById(id: string): Promise<{ id: string; name: string; role: string; createdAt: string } | null>;
     updateUserPasswordAndRevokeSessions(id: string, passwordHash: string, mustChange: boolean): Promise<number | null>;
     changeUserRole(actorId: string, targetId: string, role: "admin" | "user", protectedUser: boolean):
@@ -18,7 +18,7 @@ export interface AdministratorAccountsHost extends Pick<AccountServices, "accoun
   };
   ownsPostgresApplications?(ownerId: string): boolean;
   listUsers?(page: number, limit: number, search: string): Promise<{
-    data: Array<{ id: string; name: string; role: "admin" | "user"; createdAt: string; mustChangePassword: boolean }>;
+    data: Array<{ id: string; name: string; displayName: string | null; role: "admin" | "user"; createdAt: string; mustChangePassword: boolean }>;
     total: number;
   }>;
   onCredentialsChanged?(userId: string): Promise<void>;
@@ -58,6 +58,7 @@ export async function registerAdministratorAccounts(app: FastifyInstance, host: 
       return {
         id: u.id,
         name: u.name,
+        displayName: u.displayName ?? null,
         role: u.role,
         createdAt: u.createdAt,
         pages,
@@ -71,24 +72,30 @@ export async function registerAdministratorAccounts(app: FastifyInstance, host: 
   });
 
   // POST /api/admin/users — admin provisions a user and one-time credentials.
-  app.post<{ Body: { username?: string } }>("/api/admin/users", async (req, reply) => {
-    const { username } = req.body || {};
+  app.post<{ Body: { username?: string; displayName?: string } }>("/api/admin/users", async (req, reply) => {
+    const { username, displayName } = req.body || {};
 
     if (!username || !USERNAME_REGEX.test(username)) {
       return reply.status(400).send({ success: false, error: "Invalid username format" });
     }
 
+    if (displayName !== undefined && (typeof displayName !== "string" || displayName.trim().length > 32)) {
+      return reply.status(400).send({ success: false, error: "显示名称最多 32 个字符" });
+    }
+    const normalizedDisplayName = displayName?.trim() || null;
     const temporaryPassword = host.generateTemporaryPassword();
     const apiKey = randomBytes(24).toString("hex");
     const passwordHash = await host.hashPassword(temporaryPassword, 10);
     try {
-      const accounts = host.postgresAccounts ?? host.accounts;
-      const user = await accounts.provisionUserWithApiKey(username, username, passwordHash, apiKey);
+      const user = host.postgresAccounts
+        ? await host.postgresAccounts.provisionUserWithApiKey(username, username, passwordHash, apiKey, normalizedDisplayName)
+        : host.accounts.provisionUserWithApiKey(username, username, passwordHash, apiKey, "local", normalizedDisplayName);
       return {
         success: true,
         data: {
           id: user.id,
           name: user.name,
+          displayName: user.displayName,
           role: user.role,
           mustChangePassword: true,
           credentials: { temporaryPassword, apiKey },

@@ -15,6 +15,8 @@ type Json = Record<string, any>;
 type Version = { version: number; createdAt: string; fileCount: number; totalSize: number };
 type Settings = {
   app: { name: string; userId: string; currentVersion: number; versionCount: number; createdAt: string; updatedAt: string; lifecycleStatus: "online" | "offline"; versions: Version[] };
+  isOwner?: boolean;
+  platformEditableKeys?: string[];
   sourceKind: "uploaded" | "legacy-projection";
   sourceManifest: Json;
   platformManifest: Json;
@@ -40,6 +42,7 @@ type DataState = {
 import { CoDevelopers } from "./co-developers";
 import { AppAgentSettings } from "./agent-settings";
 import { AppIconSettings } from "./app-icon-settings";
+import { SharedAppUpdate } from "./shared-app-update";
 import { SourceDownloadButton } from "./source-download-button";
 
 type Tab = "developers" | "agent" | "info" | "general" | "access" | "database" | "notify" | "data" | "manage";
@@ -71,36 +74,39 @@ function formatSize(bytes: number) {
   return `${(bytes / 1024 / 1024 / 1024).toFixed(1)} GB`;
 }
 
-export function AppSettingsPage({ name }: { name: string }) {
+export function AppSettingsPage({ name, owner }: { name: string; owner?: string }) {
   const router = useRouter();
   const [settings, setSettings] = useState<Settings | null>(null);
   const [draft, setDraft] = useState<Json>({});
   const [view, setView] = useState<"platform" | "source">("platform");
   const [tab, setTab] = useState<Tab>("info");
+  const [loadError, setLoadError] = useState("");
   const [busy, setBusy] = useState(false);
   const [data, setData] = useState<DataState | null>(null);
   const [backupName, setBackupName] = useState("");
   const importRef = useRef<HTMLInputElement>(null);
   const tabsRef = useRef<HTMLDivElement>(null);
-  const base = `/api/me/pages/${encodeURIComponent(name)}`;
+  const endpoint = (suffix = "") => `/api/me/pages/${encodeURIComponent(name)}${suffix}${owner ? `?owner=${encodeURIComponent(owner)}` : ""}`;
+  const isOwner = settings?.isOwner ?? !owner;
 
   const load = async () => {
-    const loaded = await json<Settings>(`${base}/settings`);
+    const loaded = await json<Settings>(endpoint("/settings"));
     setSettings(loaded);
+    setLoadError("");
     setDraft(loaded.platformManifest);
   };
-  const loadData = async () => setData(await json<DataState>(`${base}/data`));
+  const loadData = async () => setData(await json<DataState>(endpoint("/data")));
 
-  useEffect(() => { void load().catch(() => toast.error("加载应用设置失败")); }, [name]);
+  useEffect(() => { void load().catch(error => setLoadError(error.message)); }, [name, owner]);
   useEffect(() => {
     const selected = new URLSearchParams(window.location.search).get("tab") as Tab | null;
-    if (selected && tabs.some((item) => item.id === selected)) setTab(selected);
+    if (selected && tabs.some((item) => item.id === selected) && (!owner || selected !== "developers")) setTab(selected);
   }, []);
   useEffect(() => { tabsRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest", inline: "nearest" }); }, [tab, !!settings]);
-  useEffect(() => { if (tab === "data") void loadData().catch(() => toast.error("加载数据状态失败")); }, [tab]);
+  useEffect(() => { if (tab === "data") void loadData().catch(() => toast.error("加载数据状态失败")); }, [tab, name, owner]);
 
   const manifest = useMemo(() => view === "source" ? settings?.sourceManifest ?? {} : draft, [view, settings, draft]);
-  const readonly = view === "source";
+  const readonly = view === "source" || (!isOwner && (tab === "access" || tab === "database"));
   const change = (path: string[], value: unknown) => {
     setDraft((current) => {
       const next = structuredClone(current);
@@ -119,8 +125,12 @@ export function AppSettingsPage({ name }: { name: string }) {
   const save = async () => {
     setBusy(true);
     try {
-      const loaded = await json<Settings>(`${base}/settings/manifest-platform`, {
-        method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(draft),
+      const loaded = await json<Settings>(endpoint("/settings/manifest-platform"), {
+        method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(isOwner ? draft : Object.fromEntries(
+          Object.entries(draft)
+            .filter(([key]) => settings?.platformEditableKeys?.includes(key))
+            .map(([key, value]) => [key, key === "notify" ? { enabled: value.enabled } : value]),
+        )),
       });
       setSettings(loaded); setDraft(loaded.platformManifest); toast.success("平台配置已保存");
     } catch (error) { toast.error((error as Error).message); }
@@ -137,7 +147,7 @@ export function AppSettingsPage({ name }: { name: string }) {
     if (status === "offline" && !window.confirm("下线后，所有用户将无法访问应用页面和应用 API。确定继续？")) return;
     setBusy(true);
     try {
-      const loaded = await json<Settings>(`${base}/lifecycle`, {
+      const loaded = await json<Settings>(endpoint("/lifecycle"), {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status }),
@@ -149,7 +159,7 @@ export function AppSettingsPage({ name }: { name: string }) {
     finally { setBusy(false); }
   };
   const factoryReset = () => confirmName() && dataAction(async () => {
-    await json(`${base}/data/factory-reset`, {
+    await json(endpoint("/data/factory-reset"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ confirmName: name }),
@@ -160,13 +170,14 @@ export function AppSettingsPage({ name }: { name: string }) {
     if (!confirmName()) return;
     setBusy(true);
     try {
-      await json(base, { method: "DELETE" });
+      await json(endpoint(), { method: "DELETE" });
       toast.success("应用已永久删除");
       router.push("/my/apps");
     } catch (error) { toast.error((error as Error).message); }
     finally { setBusy(false); }
   };
 
+  if (loadError) return <p role="alert" className="text-destructive">{loadError}</p>;
   if (!settings) return <p className="text-muted-foreground">加载中...</p>;
   const pageAccess = manifest.pageAccess ?? { level: "public", acl: [] };
   const db = manifest.db ?? { mode: "crud", sqlAccess: "owner", defaultAccess: {} };
@@ -191,23 +202,26 @@ export function AppSettingsPage({ name }: { name: string }) {
     </div>
 
     <div ref={tabsRef} className="mb-5 flex gap-1 overflow-x-auto border-b" role="tablist">
-      {tabs.map((item) => <button key={item.id} role="tab" aria-selected={tab === item.id} className={`h-10 shrink-0 border-b-2 px-3 text-sm ${tab === item.id ? "border-primary font-medium text-foreground" : "border-transparent text-muted-foreground"}`} onClick={() => switchTab(item.id)}>{item.label}</button>)}
+      {tabs.filter(item => isOwner || item.id !== "developers").map((item) => <button key={item.id} role="tab" aria-selected={tab === item.id} className={`h-10 shrink-0 border-b-2 px-3 text-sm ${tab === item.id ? "border-primary font-medium text-foreground" : "border-transparent text-muted-foreground"}`} onClick={() => switchTab(item.id)}>{item.label}</button>)}
     </div>
 
     {manifestTab && <div className="mb-5 flex items-center justify-end border-b pb-4">
-      {readonly ? <span className="text-xs font-medium text-muted-foreground">只读</span> : <Button size="sm" onClick={save} disabled={busy}><Save />保存配置</Button>}
+      {readonly ? <span className="text-xs font-medium text-muted-foreground">{view === "source" ? "只读" : "仅所有者可修改"}</span> : <Button size="sm" onClick={save} disabled={busy}><Save />保存配置</Button>}
     </div>}
 
-    {tab === "developers" && <CoDevelopers key={name} appName={name} owner={settings.app.userId} />}
+    {tab === "developers" && isOwner && <CoDevelopers key={name} appName={name} owner={settings.app.userId} />}
     {tab === "agent" && <AppAgentSettings appId={`${settings.app.userId}/${settings.app.name}`} />}
     {tab === "info" && <section className="space-y-5">
-      <AppIconSettings key={name} owner={settings.app.userId} name={settings.app.name}/>
+      <AppIconSettings key={name} owner={settings.app.userId} name={settings.app.name} shared={!isOwner}/>
       <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-4">
         <div>
           <h2 className="text-sm font-semibold">应用源码</h2>
           <p className="text-sm text-muted-foreground">下载平台托管的源码，在本地继续开发。</p>
         </div>
-        <SourceDownloadButton owner={settings.app.userId} name={settings.app.name} />
+        <div className="flex flex-wrap gap-2">
+          <SourceDownloadButton owner={settings.app.userId} name={settings.app.name} />
+          {!isOwner && <SharedAppUpdate owner={settings.app.userId} name={settings.app.name} onUpdated={load} />}
+        </div>
       </div>
       <dl className="grid gap-x-8 gap-y-4 sm:grid-cols-2"><Info label="应用名称" value={settings.app.name}/><Info label="所有者" value={settings.app.userId}/><Info label="创建时间" value={new Date(settings.app.createdAt).toLocaleString()}/><Info label="更新时间" value={new Date(settings.app.updatedAt).toLocaleString()}/><Info label="当前版本" value={`v${settings.app.currentVersion}`}/><Info label="版本数量" value={String(settings.app.versionCount)}/></dl>
       <div><h2 className="mb-2 text-sm font-semibold">版本历史</h2><div className="divide-y border-y">{settings.app.versions.slice().reverse().map((version) => <div key={version.version} className="flex flex-wrap justify-between gap-2 py-3 text-sm"><span className="font-medium">v{version.version}</span><span className="text-muted-foreground">{new Date(version.createdAt).toLocaleString()} · {version.fileCount} 个文件 · {formatSize(version.totalSize)}</span></div>)}</div></div>
@@ -226,7 +240,7 @@ export function AppSettingsPage({ name }: { name: string }) {
     </section>}
     {tab === "access" && <section className="max-w-2xl space-y-5"><Select label="页面访问级别" value={pageAccess.level} disabled={readonly} onChange={(value) => change(["pageAccess", "level"], value)} options={accessLevels}/><Field label="ACL 用户或群组"><Input value={(pageAccess.acl ?? []).join(", ")} disabled={readonly} placeholder="user-id, group:team" onChange={(e) => change(["pageAccess", "acl"], e.target.value.split(",").map((v) => v.trim()).filter(Boolean))}/></Field></section>}
     {tab === "database" && <section className="max-w-2xl space-y-5"><Select label="数据库模式" value={db.mode ?? "crud"} disabled={readonly} onChange={(value) => change(["db", "mode"], value)} options={["crud", "sql"]}/><Select label="原始 SQL 权限" value={db.sqlAccess ?? "owner"} disabled={readonly} onChange={(value) => change(["db", "sqlAccess"], value)} options={accessLevels}/><Check label="允许前端直接执行 SQL" checked={db.dangerouslyAllowFrontendSql ?? false} disabled={readonly} onChange={(value) => change(["db", "dangerouslyAllowFrontendSql"], value)}/>{["read", "create", "update", "delete"].map((action) => <Select key={action} label={`${action.toUpperCase()} 默认权限`} value={db.defaultAccess?.[action] ?? "public"} disabled={readonly} onChange={(value) => change(["db", "defaultAccess", action], value)} options={accessLevels}/>)}</section>}
-    {tab === "notify" && <section className="max-w-2xl space-y-5"><Check label="启用应用通知" checked={notify.enabled ?? false} disabled={readonly} onChange={(value) => change(["notify", "enabled"], value)}/><Field label="通知权限表"><Input value={notify.permission?.table ?? ""} disabled={readonly} onChange={(e) => change(["notify", "permission", "table"], e.target.value)}/></Field><Field label="用户字段"><Input value={notify.permission?.userColumn ?? ""} disabled={readonly} onChange={(e) => change(["notify", "permission", "userColumn"], e.target.value)}/></Field><Field label="附加条件"><Input value={notify.permission?.where ?? ""} disabled={readonly} onChange={(e) => change(["notify", "permission", "where"], e.target.value)}/></Field></section>}
+    {tab === "notify" && <section className="max-w-2xl space-y-5"><Check label="启用应用通知" checked={notify.enabled ?? false} disabled={readonly} onChange={(value) => change(["notify", "enabled"], value)}/><Field label="通知权限表"><Input value={notify.permission?.table ?? ""} disabled={readonly || !isOwner} onChange={(e) => change(["notify", "permission", "table"], e.target.value)}/></Field><Field label="用户字段"><Input value={notify.permission?.userColumn ?? ""} disabled={readonly || !isOwner} onChange={(e) => change(["notify", "permission", "userColumn"], e.target.value)}/></Field><Field label="附加条件"><Input value={notify.permission?.where ?? ""} disabled={readonly || !isOwner} onChange={(e) => change(["notify", "permission", "where"], e.target.value)}/></Field></section>}
 
     {tab === "data" && <section className="space-y-7">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-5">
@@ -237,8 +251,8 @@ export function AppSettingsPage({ name }: { name: string }) {
             {data ? ` · ${data.files.count} 个文件 · ${formatSize(data.files.size)}` : ""}
           </p>
         </div>
-        <div className="flex gap-2">
-          <Button asChild variant="outline" size="sm"><a href={`${base}/data/export`} download><Download />导出 ZIP</a></Button>
+        {isOwner && <div className="flex gap-2">
+          <Button asChild variant="outline" size="sm"><a href={endpoint("/data/export")} download><Download />导出 ZIP</a></Button>
           <Button variant="outline" size="sm" onClick={() => importRef.current?.click()} disabled={busy}><Upload />导入 ZIP</Button>
           <input
             ref={importRef}
@@ -251,16 +265,16 @@ export function AppSettingsPage({ name }: { name: string }) {
               const form = new FormData();
               form.set("confirmName", name);
               form.set("archive", file);
-              await dataAction(() => json(`${base}/data/import`, { method: "POST", body: form }), "应用数据已导入");
+              await dataAction(() => json(endpoint("/data/import"), { method: "POST", body: form }), "应用数据已导入");
               event.target.value = "";
             }}
           />
-        </div>
+        </div>}
       </div>
       <div>
         <div className="mb-3 flex flex-wrap items-end gap-2">
           <Field label="备份名称"><Input value={backupName} onChange={(e) => setBackupName(e.target.value)} placeholder="例如：发布前" /></Field>
-          <Button size="sm" disabled={busy} onClick={() => dataAction(() => json(`${base}/data/backups`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: backupName }) }), "备份已创建")}><Plus />创建备份</Button>
+          <Button size="sm" disabled={busy} onClick={() => dataAction(() => json(endpoint("/data/backups"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: backupName }) }), "备份已创建")}><Plus />创建备份</Button>
           <Button variant="ghost" size="icon" title="刷新" onClick={() => void loadData()}><RefreshCw /></Button>
         </div>
         <div className="divide-y border-y">
@@ -272,13 +286,13 @@ export function AppSettingsPage({ name }: { name: string }) {
                 {backup.format === "zip" ? ` · ${backup.fileCount} 个文件` : ""}
               </div>
             </div>
-            <div className="flex gap-1">
-              <Button asChild variant="ghost" size="icon"><a href={`${base}/data/backups/${backup.id}/download`} download title="下载备份"><Download /></a></Button>
+            {isOwner && <div className="flex gap-1">
+              <Button asChild variant="ghost" size="icon"><a href={endpoint(`/data/backups/${backup.id}/download`)} download title="下载备份"><Download /></a></Button>
               <Button variant="ghost" size="icon" title={backup.format === "postgresql" && !data.postgresRestoreAvailable ? "应用内恢复暂不可用" :
                 backup.format === "postgresql" && settings.app.lifecycleStatus !== "offline" ? "请先下线应用" : "恢复备份"}
-                disabled={busy || (backup.format === "postgresql" && (!data.postgresRestoreAvailable || settings.app.lifecycleStatus !== "offline"))} onClick={() => confirmName() && dataAction(() => json(`${base}/data/backups/${backup.id}/restore`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ confirmName: name }) }), "备份已恢复")}><RotateCcw /></Button>
-              <Button variant="ghost" size="icon" title="删除备份" disabled={busy} onClick={() => window.confirm("确定删除此备份？") && dataAction(() => json(`${base}/data/backups/${backup.id}`, { method: "DELETE" }), "备份已删除")}><Trash2 /></Button>
-            </div>
+                disabled={busy || (backup.format === "postgresql" && (!data.postgresRestoreAvailable || settings.app.lifecycleStatus !== "offline"))} onClick={() => confirmName() && dataAction(() => json(endpoint(`/data/backups/${backup.id}/restore`), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ confirmName: name }) }), "备份已恢复")}><RotateCcw /></Button>
+              <Button variant="ghost" size="icon" title="删除备份" disabled={busy} onClick={() => window.confirm("确定删除此备份？") && dataAction(() => json(endpoint(`/data/backups/${backup.id}`), { method: "DELETE" }), "备份已删除")}><Trash2 /></Button>
+            </div>}
           </div>) : <p className="py-5 text-sm text-muted-foreground">暂无备份</p>}
         </div>
       </div>
@@ -295,11 +309,12 @@ export function AppSettingsPage({ name }: { name: string }) {
           </div>
           <p className="mt-1 text-sm text-muted-foreground">下线会屏蔽应用内容、静态资源和应用 API；正式地址仍保留平台导航与下线状态页。</p>
         </div>
-        {settings.app.lifecycleStatus === "online"
+        {isOwner && (settings.app.lifecycleStatus === "online"
           ? <Button variant="outline" size="sm" disabled={busy} onClick={() => void changeLifecycle("offline")}><Power />下线应用</Button>
-          : <Button size="sm" disabled={busy} onClick={() => void changeLifecycle("online")}><Power />重新上线</Button>}
+          : <Button size="sm" disabled={busy} onClick={() => void changeLifecycle("online")}><Power />重新上线</Button>)}
       </div>
 
+      {isOwner && <>
       <div className="border-b pb-6">
         <h2 className="font-semibold">恢复出厂设置</h2>
         <p className="mt-1 text-sm text-muted-foreground">保留应用、版本和访问地址，重建空数据库、删除应用文件并清除平台配置。应用将恢复为上线状态。</p>
@@ -311,6 +326,7 @@ export function AppSettingsPage({ name }: { name: string }) {
         <p className="mt-1 text-sm text-muted-foreground">永久删除应用的全部版本、数据库、文件和备份。此操作不可恢复。</p>
         <Button className="mt-3" variant="destructive" size="sm" disabled={busy} onClick={() => void deleteApp()}><Trash2 />永久删除应用</Button>
       </div>
+      </>}
     </section>}
   </div>;
 }

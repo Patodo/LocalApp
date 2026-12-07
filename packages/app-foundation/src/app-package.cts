@@ -397,7 +397,7 @@ function assertSafeArchivePath(entryPath: string, allowDirectory: boolean): void
 function validatePublishablePath(entryPath: string, manifest: Record<string, unknown>): void {
   assertSafeArchivePath(entryPath, false);
   if (entryPath === "manifest.json" || entryPath.startsWith("dist/")) return;
-  if (/^migrations\/[^/]+\.sql$/.test(entryPath)) return;
+  if (/^migrations(?:-postgresql)?\/[^/]+\.sql$/.test(entryPath)) return;
   const backend = manifest.backend;
   if (isRecord(backend)) {
     const root = typeof backend.root === "string" && backend.root ? backend.root : "backend";

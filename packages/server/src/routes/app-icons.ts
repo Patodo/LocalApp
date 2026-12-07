@@ -4,6 +4,7 @@ import { readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { checkPageAccessAsync } from "@localapp/app-foundation/access-control";
 import { applicationPageIcon } from "@localapp/dsh-app-platform/shell-routes";
+import { resolveApplicationSettingsAccess } from "@localapp/dsh-app-platform/settings-routes";
 import { rasterImageType } from "../lib/raster-image.js";
 import { getPageDir, readPageMeta } from "@localapp/app-foundation/page-storage";
 
@@ -68,12 +69,13 @@ export async function appIconRoutes(app: FastifyInstance) {
     return reply.code(404).send();
   });
 
+  const settingsHost = { dataDir, visitorId: (request: import("fastify").FastifyRequest) => request.visitorId };
   const settingsRoute = "/api/me/pages/:name/icon";
   app.get<{ Params: { name: string } }>(settingsRoute, async (request, reply) => {
-    if (!request.visitorId) return reply.code(401).send({ error: "请先登录" });
-    const target = { owner: request.visitorId, name: request.params.name };
-    const meta = metaFor(target);
-    if (!meta) return reply.code(404).send({ error: "应用不存在" });
+    const access = resolveApplicationSettingsAccess(settingsHost, request, reply, true);
+    if (!access) return;
+    const target = { owner: access.meta.userId, name: access.meta.name };
+    const meta = access.meta;
     const settings = await read(target);
     const hasApplication = await packaged(target, meta.currentVersion);
     return reply.header("Cache-Control", "no-store").send({ data: {
@@ -82,9 +84,9 @@ export async function appIconRoutes(app: FastifyInstance) {
   });
 
   app.post<{ Params: { name: string } }>(settingsRoute, async (request, reply) => {
-    if (!request.visitorId) return reply.code(401).send({ error: "请先登录" });
-    const target = { owner: request.visitorId, name: request.params.name };
-    if (!metaFor(target)) return reply.code(404).send({ error: "应用不存在" });
+    const access = resolveApplicationSettingsAccess(settingsHost, request, reply, true);
+    if (!access) return;
+    const target = { owner: access.meta.userId, name: access.meta.name };
     let bytes: Buffer;
     try {
       const file = request.isMultipart() ? await request.file({ limits: { fileSize: MAX_ICON_BYTES, files: 1 } }) : undefined;
@@ -102,9 +104,9 @@ export async function appIconRoutes(app: FastifyInstance) {
   });
 
   app.put<{ Params: { name: string }; Body: { preferred?: unknown } }>(settingsRoute, async (request, reply) => {
-    if (!request.visitorId) return reply.code(401).send({ error: "请先登录" });
-    const target = { owner: request.visitorId, name: request.params.name };
-    if (!metaFor(target)) return reply.code(404).send({ error: "应用不存在" });
+    const access = resolveApplicationSettingsAccess(settingsHost, request, reply, true);
+    if (!access) return;
+    const target = { owner: access.meta.userId, name: access.meta.name };
     const preferred = request.body?.preferred;
     if (preferred !== "platform" && preferred !== "application") return reply.code(400).send({ error: "请选择图标来源" });
     await revise(target, settings => ({ ...settings, preferred }));

@@ -5,7 +5,7 @@ import path from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { inspectAppPackage, MAX_APP_PACKAGE_BYTES } from "@localapp/app-foundation/app-package";
-import { installAppPackage } from "@localapp/app-foundation/app-installer";
+import { AppInstallError, installAppPackage } from "@localapp/app-foundation/app-installer";
 import { readPageMeta } from "@localapp/app-foundation/page-storage";
 import { validateName } from "@localapp/app-foundation/validate-name";
 import type { FastifyRequest } from "fastify";
@@ -24,7 +24,12 @@ export type PeerRouteStore = {
   [K in "listPublic" | "loadForCheck" | "create" | "getPublic" | "update" | "remove" | "recordVerification"]:
     (...args: Parameters<PeerStore[K]>) => ReturnType<PeerStore[K]> | Promise<ReturnType<PeerStore[K]>>;
 };
-export async function registerPeers(app: FastifyInstance, peerStore: PeerRouteStore, authenticate: (app: FastifyInstance) => Promise<void>, catalog?: { dataDir: string; desktopControlToken?: string; userId(request: FastifyRequest): string }): Promise<void> {
+export async function registerPeers(app: FastifyInstance, peerStore: PeerRouteStore, authenticate: (app: FastifyInstance) => Promise<void>, catalog?: {
+  dataDir: string;
+  desktopControlToken?: string;
+  userId(request: FastifyRequest): string;
+  install?: typeof installAppPackage;
+}): Promise<void> {
   await app.register(async (adminScope) => {
     await authenticate(adminScope);
 
@@ -129,9 +134,14 @@ export async function registerPeers(app: FastifyInstance, peerStore: PeerRouteSt
           await pipeline(Readable.fromWeb(response.body as import("node:stream/web").ReadableStream), limit, createWriteStream(packagePath, { mode: 0o600 }));
           const downloaded = await inspectAppPackage(packagePath);
           if (downloaded.name !== name || downloaded.digest !== digest) throw new Error("Package does not match published application");
-          const installed = await installAppPackage({ dataDir: catalog.dataDir, ownerId, packagePath, expectedLocalVersion: 0, preserveTargetAccess: true });
+          const installed = await (catalog.install ?? installAppPackage)({
+            dataDir: catalog.dataDir, ownerId, packagePath, expectedName: name, expectedLocalVersion: 0, preserveTargetAccess: true,
+          });
           return reply.code(201).send({ success: true, data: installed });
-        } catch {
+        } catch (error) {
+          if (error instanceof AppInstallError && error.code.startsWith("APP_POSTGRES_")) {
+            return reply.code(error.statusCode).send({ success: false, code: error.code, error: error.message });
+          }
           return reply.code(409).send({ success: false, error: "复制失败，请确认远端版本及本机同名应用" });
         } finally {
           if (staging) await rm(staging, { recursive: true, force: true });

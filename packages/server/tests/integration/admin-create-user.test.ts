@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import bcrypt from "bcryptjs";
 import { createTestServer, getAppUrl, getTestApiKey } from "./helpers.js";
-import { findUserById, getDb, provisionUserWithApiKey } from "../../src/lib/meta-sqlite.js";
+import { findUserById, getDb, provisionUserWithApiKey, updateUserProfile } from "../../src/lib/meta-sqlite.js";
 
 describe("Admin Create User", () => {
   let baseUrl: string;
@@ -18,10 +18,11 @@ describe("Admin Create User", () => {
     await stop();
   });
 
-  it("searches user IDs and names before pagination and treats wildcards literally", async () => {
+  it("searches user IDs, names and display names before pagination and treats wildcards literally", async () => {
     provisionUserWithApiKey("search-one", "Alpha User", "hash", "search-key-one");
     provisionUserWithApiKey("search-two", "Alpha Other", "hash", "search-key-two");
     provisionUserWithApiKey("literal_user", "Percent%Name", "hash", "search-key-three");
+    updateUserProfile("search-one", "测试显示名", undefined);
     const query = async (search: string, page = 1) => {
       const res = await fetch(`${baseUrl}/api/admin/users?limit=1&page=${page}&search=${encodeURIComponent(search)}`, {
         headers: { "X-API-Key": apiKey },
@@ -36,6 +37,7 @@ describe("Admin Create User", () => {
     expect(first.data).toHaveLength(1);
     expect(second.data[0].id).not.toBe(first.data[0].id);
     expect((await query("SEARCH-ONE")).data[0].id).toBe("search-one");
+    expect((await query("测试显示")).data[0]).toMatchObject({ id: "search-one", displayName: "测试显示名" });
     expect((await query("%")).data[0].id).toBe("literal_user");
     expect((await query("_")).pagination.total).toBe(1);
     expect((await query("no-such-user")).pagination.total).toBe(0);
@@ -46,7 +48,7 @@ describe("Admin Create User", () => {
       const res = await fetch(`${baseUrl}/api/admin/users`, {
         method: "POST",
         headers: { "X-API-Key": apiKey, "Content-Type": "application/json" },
-        body: JSON.stringify({ username: "newuser1" }),
+        body: JSON.stringify({ username: "newuser1", displayName: "  测试账号  " }),
       });
       expect(res.status).toBe(200);
       const data = await res.json();
@@ -54,6 +56,7 @@ describe("Admin Create User", () => {
       expect(data.data).toMatchObject({
         id: "newuser1",
         name: "newuser1",
+        displayName: "测试账号",
         role: "user",
         mustChangePassword: true,
         credentials: {
@@ -87,7 +90,7 @@ describe("Admin Create User", () => {
         headers: { "X-API-Key": data.data.credentials.apiKey },
       });
       expect(meRes.status).toBe(200);
-      expect((await meRes.json()).data.name).toBe("newuser1");
+      expect((await meRes.json()).data).toMatchObject({ name: "newuser1", displayName: "测试账号" });
     });
 
     it("never returns one-time credentials from later user queries", async () => {

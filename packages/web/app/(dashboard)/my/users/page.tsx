@@ -5,14 +5,14 @@ import { Lock } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { OneTimeCredentialsDialog } from "@/components/admin/one-time-credentials-dialog";
 import { toast } from "sonner";
 
 const PROTECTED_USER_IDS = ["localadmin"];
 
 interface UserInfo {
-  id: string; name: string; role: string; createdAt: string;
+  id: string; name: string; displayName?: string | null; role: string; createdAt: string;
   pages: number; storageUsed: string; mustChangePassword: boolean;
 }
 
@@ -36,6 +36,7 @@ export default function AdminUsers() {
   const [roleToggleId, setRoleToggleId] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [createUsername, setCreateUsername] = useState("");
+  const [createDisplayName, setCreateDisplayName] = useState("");
   const [createLoading, setCreateLoading] = useState(false);
   const [createError, setCreateError] = useState("");
   const [oneTimeCredentials, setOneTimeCredentials] = useState<OneTimeCredentials | null>(null);
@@ -88,6 +89,13 @@ export default function AdminUsers() {
     } catch (e) { toast.error((e as Error).message); setResetId(null); }
   };
 
+  const closeCreateUser = () => {
+    setCreateOpen(false);
+    setCreateUsername("");
+    setCreateDisplayName("");
+    setCreateError("");
+  };
+
   const handleCreateUser = async () => {
     setCreateError("");
     setCreateLoading(true);
@@ -96,7 +104,7 @@ export default function AdminUsers() {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username: createUsername.trim() }),
+        body: JSON.stringify({ username: createUsername.trim(), displayName: createDisplayName.trim() || undefined }),
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -104,8 +112,7 @@ export default function AdminUsers() {
         return;
       }
       const created = createUsername.trim();
-      setCreateOpen(false);
-      setCreateUsername("");
+      closeCreateUser();
       setOneTimeCredentials({
         username: created,
         temporaryPassword: body.data.credentials.temporaryPassword,
@@ -157,7 +164,7 @@ export default function AdminUsers() {
       <form className="flex items-center gap-2 mb-4" onSubmit={event => {
         event.preventDefault(); setPage(1); setSearch(searchInput.trim());
       }}>
-        <Input className="max-w-sm" aria-label="搜索用户" placeholder="搜索用户 ID 或名称"
+        <Input className="max-w-sm" aria-label="搜索用户" placeholder="搜索用户 ID、用户名或显示名称"
           value={searchInput} onChange={event => setSearchInput(event.target.value)} />
         <Button type="submit" variant="outline">搜索</Button>
         {(searchInput || search) && <Button type="button" variant="ghost" onClick={() => {
@@ -172,7 +179,7 @@ export default function AdminUsers() {
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b bg-muted/50">
-                  <th className="px-4 py-3 text-left">ID</th><th className="px-4 py-3 text-left">名称</th>
+                  <th className="px-4 py-3 text-left">ID</th><th className="px-4 py-3 text-left">显示名称</th>
                   <th className="px-4 py-3 text-left">角色</th><th className="px-4 py-3 text-left">应用</th>
                   <th className="px-4 py-3 text-left">存储量</th><th className="px-4 py-3 text-left">状态</th>
                   <th className="px-4 py-3 text-left">注册时间</th><th className="px-4 py-3 text-left">操作</th>
@@ -187,7 +194,7 @@ export default function AdminUsers() {
                   return (
                     <tr key={u.id} className="border-b last:border-0 hover:bg-muted/30">
                       <td className="px-4 py-3 font-mono text-xs">{u.id}</td>
-                      <td className="px-4 py-3">{u.name}</td>
+                      <td className="px-4 py-3">{u.displayName?.trim() || u.name}</td>
                       <td className="px-4 py-3">
                         <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ${u.role === "admin" ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground"}`}>{u.role}</span>
                         {isProtected && (
@@ -252,33 +259,36 @@ export default function AdminUsers() {
           )}
         </>
       )}
-      {createOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
-          <Card className="w-full max-w-md">
-            <CardHeader><CardTitle>创建用户</CardTitle></CardHeader>
-            <CardContent className="space-y-4">
-              <div className="space-y-1">
-                <Label>用户名</Label>
-                <Input
-                  value={createUsername}
-                  onChange={(e) => setCreateUsername(e.target.value)}
-                  placeholder="输入用户名"
-                  autoFocus
-                  onKeyDown={(e) => { if (e.key === "Enter" && createUsername.trim() && !createLoading) handleCreateUser(); }}
-                />
-              </div>
-              {createError && <p className="text-sm text-destructive">{createError}</p>}
-              <p className="text-xs text-muted-foreground">创建后将显示一次性临时密码和 API Key</p>
-              <div className="flex justify-end gap-2">
-                <Button variant="ghost" onClick={() => { setCreateOpen(false); setCreateUsername(""); setCreateError(""); }}>取消</Button>
-                <Button onClick={handleCreateUser} disabled={createLoading || !createUsername.trim()}>
-                  {createLoading ? "创建中..." : "创建"}
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
-        </div>
-      )}
+      <Dialog open={createOpen} onOpenChange={open => { if (!open && !createLoading) closeCreateUser(); }}>
+        <DialogContent className="max-w-md" closeLabel="关闭创建用户">
+          <div className="space-y-1">
+            <DialogTitle className="text-lg font-semibold">创建用户</DialogTitle>
+            <DialogDescription className="text-sm text-muted-foreground">创建后将显示一次性临时密码和 API Key</DialogDescription>
+          </div>
+          <form className="space-y-4" onSubmit={event => {
+            event.preventDefault();
+            if (createUsername.trim() && !createLoading) void handleCreateUser();
+          }}>
+            <div className="space-y-1">
+              <Label htmlFor="create-username">用户名</Label>
+              <Input id="create-username" value={createUsername} onChange={event => setCreateUsername(event.target.value)}
+                placeholder="输入用户名" autoFocus required />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="create-display-name">显示名称（选填）</Label>
+              <Input id="create-display-name" value={createDisplayName} onChange={event => setCreateDisplayName(event.target.value)}
+                maxLength={32} />
+            </div>
+            {createError && <p role="alert" className="text-sm text-destructive">{createError}</p>}
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="ghost" onClick={closeCreateUser} disabled={createLoading}>取消</Button>
+              <Button type="submit" disabled={createLoading || !createUsername.trim()}>
+                {createLoading ? "创建中..." : "创建"}
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
       {oneTimeCredentials && (
         <OneTimeCredentialsDialog
           {...oneTimeCredentials}

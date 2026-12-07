@@ -9,6 +9,7 @@ const usersResponse = {
     {
       id: "alice",
       name: "alice",
+      displayName: "测试显示名",
       role: "user",
       createdAt: "2026-07-30T00:00:00.000Z",
       pages: 1,
@@ -25,6 +26,7 @@ const protectedUserResponse = {
     ...usersResponse.data[0],
     id: "localadmin",
     name: "localadmin",
+    displayName: null,
     role: "admin",
   }],
 };
@@ -74,7 +76,11 @@ describe("AdminUsers one-time credentials", () => {
     fireEvent.change(screen.getByPlaceholderText("输入用户名"), {
       target: { value: "bob" },
     });
+    fireEvent.change(screen.getByLabelText("显示名称（选填）"), { target: { value: "  小鲍  " } });
     fireEvent.click(screen.getByRole("button", { name: "创建" }));
+    expect(fetchMock).toHaveBeenCalledWith("/api/admin/users", expect.objectContaining({
+      body: JSON.stringify({ username: "bob", displayName: "小鲍" }),
+    }));
 
     await screen.findByRole("heading", { name: "一次性凭据" });
     expect(screen.getByText(temporaryPassword)).toBeInTheDocument();
@@ -134,10 +140,11 @@ describe("AdminUsers one-time credentials", () => {
   ));
   vi.stubGlobal("fetch", fetchMock);
   render(<AdminUsers />);
+  expect(await screen.findByRole("cell", { name: "测试显示名" })).toBeInTheDocument();
   fireEvent.click(await screen.findByRole("button", { name: "下一页" }));
   await waitFor(() => expect(fetchMock).toHaveBeenLastCalledWith("/api/admin/users?page=2&limit=20", expect.anything()));
   fireEvent.change(screen.getByRole("textbox", { name: "搜索用户" }), { target: { value: "  Alice & Bob  " } });
-  fireEvent.click(screen.getByRole("button", { name: "搜索", exact: true }));
+  fireEvent.click(screen.getByRole("button", { name: /^搜索$/ }));
   await screen.findByText("未找到匹配的用户");
   expect(fetchMock).toHaveBeenLastCalledWith("/api/admin/users?page=1&limit=20&search=Alice+%26+Bob", expect.anything());
   fireEvent.click(screen.getByRole("button", { name: "清除" }));

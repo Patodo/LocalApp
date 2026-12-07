@@ -16,3 +16,9 @@
 - `POST /api/development/creations/:id/confirm`：提交已提出的 `name`，创建并返回应用地址。重复确认不会安装第二个版本。
 - 原会话 `agent/run` 使用 `continueCreation: true` 自动继续一次。后续正常发送开发需求。
 - 构建请求的 `purpose: "preview"` 仅供预览；默认 `release` 执行完整检查。
+
+### PostgreSQL 迁移
+
+应用把 PostgreSQL 版 SQL 放在 `migrations-postgresql/`，文件名与 `migrations/` 中对应的原始迁移相同。例如 `migrations-postgresql/006_wiki_directories.sql` 对应 `migrations/006_wiki_directories.sql`。打包命令会一起收录。原始迁移摘要仍用于追踪已执行的迁移，已经执行过的文件应保留原样。
+
+Server 管理员在现有批准文件中为该应用增加一条迁移记录。记录包含 `filename`、原始文件 SHA-256（`digest`）和 PostgreSQL 文件 SHA-256（`postgresDigest`）。两个摘要都匹配后，Server 才会用该应用配置的 `connectionFile` 执行包内 SQL。旧包仍可以使用带 `sql` 的历史批准记录。

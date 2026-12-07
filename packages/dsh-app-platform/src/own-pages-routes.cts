@@ -100,6 +100,10 @@ export async function registerOwnApplicationPages(app: FastifyInstance, host: Ow
   // DELETE /api/me/pages/:name — delete app (session auth)
   app.delete<{ Params: { name: string } }>("/api/me/pages/:name", async (req, reply) => {
     if (!requireSession(host.visitorId(req), reply)) return;
+    const requestedOwner = (req.query as { owner?: unknown }).owner;
+    if (requestedOwner !== undefined && requestedOwner !== host.visitorId(req)) {
+      return reply.status(403).send({ success: false, error: "Forbidden" });
+    }
     const { name } = req.params;
     const meta = readPageMeta(dataDir(), host.visitorId(req)!, name);
     if (!meta) return reply.status(404).send({ success: false, error: "Page not found" });

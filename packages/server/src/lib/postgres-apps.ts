@@ -3,8 +3,18 @@ import { createHash, createHmac, pbkdf2Sync, randomBytes, randomUUID } from "nod
 import { readFile } from "node:fs/promises";
 import { Pool, types, type PoolConfig, type PoolClient } from "pg";
 import { createNamedSqlPostgresExecutor } from "@localapp/app-foundation/named-sql-postgres";
-import type { NamedSqlPostgresExecutor } from "@localapp/app-foundation/backend-contract";
+import type {
+  BackendContract,
+  NamedSqlPostgresExecutor,
+  NamedSqlPostgresTransaction,
+} from "@localapp/app-foundation/backend-contract";
 import { LocalAppRuntimeError } from "@localapp/app-foundation/runtime-errors";
+import {
+  checkPostgresNamedSqlActivation,
+  type PostgresNamedSqlActivationIssue,
+} from "./postgres-named-sql-activation.js";
+
+export type { PostgresNamedSqlActivationIssue } from "./postgres-named-sql-activation.js";
 
 type ContentAttachment = { mutation: string; keyParam: string };
 
@@ -36,6 +46,20 @@ function passwordVerifier(password: string): string {
   const storedKey = createHash("sha256").update(clientKey).digest("base64");
   const serverKey = createHmac("sha256",salted).update("Server Key").digest("base64");
   return `SCRAM-SHA-256$4096:${salt.toString("base64")}$${storedKey}:${serverKey}`;
+}
+
+function sqlForApplication(app: AppConnection): NonNullable<NamedSqlPostgresTransaction["sqlFor"]> {
+  return (kind, name, sql) => {
+    const overrides = kind === "query" ? app.sqlOverrides?.queries : app.sqlOverrides?.mutations;
+    if (!overrides || !Object.hasOwn(overrides, name)) return sql;
+    const translation = overrides[name];
+    if (createHash("sha256").update(sql).digest("hex") !== translation.sourceSha256) {
+      throw new LocalAppRuntimeError("PostgreSQL Named SQL translation needs to be updated for this app version", {
+        status: 503, code: "db_contract_error",
+      });
+    }
+    return translation.sql;
+  };
 }
 
 export class PostgresApplications {
@@ -179,11 +203,25 @@ export class PostgresApplications {
   }
 
   schemaFor(owner: string, application: string): string {
-    const schema = this.connections.get(JSON.stringify([owner, application]))?.schema;
-    if (!schema) throw new LocalAppRuntimeError("This application lacks a PostgreSQL database configuration", {
+    return this.requireApplication(owner, application).schema;
+  }
+
+  private requireApplication(owner: string, application: string): AppConnection {
+    const app = this.connections.get(JSON.stringify([owner, application]));
+    if (!app) throw new LocalAppRuntimeError("This application lacks a PostgreSQL database configuration", {
       status: 503, code: "db_contract_error",
     });
-    return schema;
+    return app;
+  }
+
+  async checkNamedSqlActivation(
+    owner: string,
+    application: string,
+    contract: BackendContract,
+  ): Promise<PostgresNamedSqlActivationIssue[]> {
+    const app = this.requireApplication(owner, application);
+    const role = app.schema + "_run";
+    return checkPostgresNamedSqlActivation(this.pool(app, role), role, contract, sqlForApplication(app));
   }
 
   executor(
@@ -192,12 +230,7 @@ export class PostgresApplications {
     isUploader?: (key: string, user: string) => boolean,
     commit?: RecordCollaborationCommit,
   ): NamedSqlPostgresExecutor {
-    const app = this.connections.get(JSON.stringify([owner, application]));
-    if (!app) {
-      throw new LocalAppRuntimeError("This application lacks a PostgreSQL database configuration", {
-        status: 503, code: "db_contract_error",
-      });
-    }
+    const app = this.requireApplication(owner, application);
     const role = app.schema + "_run";
     const recordRevision = commit && (async (client: PoolClient, actor: string | null, action: "read" | "commit") => {
       const { rows: [row] } = await client.query<{ xid: string }>("SELECT pg_current_xact_id()::text AS xid");
@@ -250,17 +283,7 @@ export class PostgresApplications {
             });
           }
         },
-        sqlFor(kind, name, sql) {
-          const overrides = kind === "query" ? app.sqlOverrides?.queries : app.sqlOverrides?.mutations;
-          if (!overrides || !Object.hasOwn(overrides, name)) return sql;
-          const translation = overrides[name];
-          if (createHash("sha256").update(sql).digest("hex") !== translation.sourceSha256) {
-            throw new LocalAppRuntimeError("PostgreSQL Named SQL translation needs to be updated for this app version", {
-              status: 503, code: "db_contract_error",
-            });
-          }
-          return translation.sql;
-        },
+        sqlFor: sqlForApplication(app),
       })),
     };
   }

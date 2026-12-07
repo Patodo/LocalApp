@@ -4,7 +4,7 @@ import path from "node:path";
 import { applyPendingMigrations } from "./migrations.cjs";
 import { execRawSql, getConnection } from "./app-db.cjs";
 import { loadActionManifest, validateActionManifest } from "./backend-actions.cjs";
-import { loadBackendContract, validateBackendContract } from "./backend-contract.cjs";
+import { loadBackendContract, loadDefaultBackendContract, validateBackendContract, type BackendContract } from "./backend-contract.cjs";
 import { parseIssueTemplatesConfig, type IssueTemplateConfig } from "./issue-templates.cjs";
 import { PLATFORM_CAPABILITIES } from "./platform-capabilities.cjs";
 import { closeConnectionsForPage } from "./app-db.cjs";
@@ -64,7 +64,11 @@ interface AppInstallTransaction {
 }
 
 export type VerifyPostgresAppMigrations = (
-  owner: string, app: string, migrations: readonly { filename: string; checksum: string }[],
+  owner: string, app: string, migrations: readonly { filename: string; checksum: string; postgres?: { sql: string; digest: string } }[], loadContract?: () => BackendContract | undefined,
+) => Promise<void>;
+
+export type VerifyPostgresAppActivation = (
+  owner: string, app: string, loadContract: () => BackendContract | undefined,
 ) => Promise<void>;
 
 export interface InstallAppPackageInput {
@@ -177,11 +181,12 @@ export async function activateAppVersion(input: {
   ownerId: string;
   name: string;
   localVersion: number;
+  verifyPostgresActivation?: VerifyPostgresAppActivation;
 }): Promise<ActivationOutcome> {
   const pageDir = getPageDir(input.dataDir, input.ownerId, input.name);
   return withAppDataMaintenance(pageDir, async () => {
     const meta = requiredMeta(input.dataDir, input.ownerId, input.name);
-    return activateVersionLocked(input.dataDir, pageDir, meta, input.localVersion, true);
+    return activateVersionLocked(input.dataDir, pageDir, meta, input.localVersion, true, input.verifyPostgresActivation);
   });
 }
 
@@ -189,6 +194,7 @@ export async function rollbackAppVersion(input: {
   dataDir: string;
   ownerId: string;
   name: string;
+  verifyPostgresActivation?: VerifyPostgresAppActivation;
 }): Promise<ActivationOutcome> {
   const pageDir = getPageDir(input.dataDir, input.ownerId, input.name);
   return withAppDataMaintenance(pageDir, async () => {
@@ -198,7 +204,7 @@ export async function rollbackAppVersion(input: {
     if (!target || target === meta.currentVersion) {
       throw new AppInstallError("APP_ROLLBACK_UNAVAILABLE", "No previous application version is available", 409);
     }
-    return activateVersionLocked(input.dataDir, pageDir, meta, target, false);
+    return activateVersionLocked(input.dataDir, pageDir, meta, target, false, input.verifyPostgresActivation);
   });
 }
 
@@ -389,9 +395,30 @@ async function installInspectedPackage(
       throw new AppInstallError("APP_PACKAGE_STORAGE_CONFLICT", "Retained package path does not match installation transaction", 500);
     }
     if (input.verifyPostgresMigrations) {
-      await input.verifyPostgresMigrations(input.ownerId, inspected.name, inspected.entries
+      const postgresEntries = new Map(inspected.entries
+        .filter(entry => entry.path.startsWith("migrations-postgresql/") && entry.path.endsWith(".sql"))
+        .map(entry => [entry.path.slice("migrations-postgresql/".length), entry]));
+      const migrations = inspected.entries
         .filter(entry => entry.path.startsWith("migrations/") && entry.path.endsWith(".sql"))
-        .map(entry => ({ filename: path.posix.basename(entry.path), checksum: entry.sha256 })));
+        .map(entry => {
+          const filename = path.posix.basename(entry.path);
+          const postgres = postgresEntries.get(filename);
+          postgresEntries.delete(filename);
+          return {
+            filename, checksum: entry.sha256,
+            ...(postgres && { postgres: {
+              sql: fs.readFileSync(path.join(extractedDir, postgres.path), "utf8"),
+              digest: postgres.sha256,
+            } }),
+          };
+        });
+      if (postgresEntries.size) {
+        throw new AppInstallError("APP_POSTGRES_MIGRATION_UNMATCHED",
+          "PostgreSQL migrations must match a file in migrations/ by name.", 409, postgresEntries.keys().next().value);
+      }
+      const versionDir = finalVersionDir;
+      await input.verifyPostgresMigrations(input.ownerId, inspected.name, migrations,
+        () => loadActivatedBackendContract(versionDir, pageDir, updatedMeta.backend));
     }
     commitSourceManifestAndMeta(
       pageDir,
@@ -775,6 +802,7 @@ async function activateVersionLocked(
   meta: PageMeta,
   localVersion: number,
   recordPrevious: boolean,
+  verifyPostgresActivation?: VerifyPostgresAppActivation,
 ): Promise<ActivationOutcome> {
   const target = meta.versions.find((entry) => entry.version === localVersion);
   if (!target || !target.appVersion || !target.digest) {
@@ -790,6 +818,13 @@ async function activateVersionLocked(
   const sourceManifest = target.manifest ?? readManifestState(pageDir, meta).sourceManifest;
   const effectiveManifest = mergeManifests(sourceManifest, readManifestState(pageDir, meta).platformManifest);
   const updated = materializeManifest(meta, effectiveManifest);
+  if (target.manifest) {
+    const targetBackend = parseBackendConfig(sourceManifest);
+    if (targetBackend) updated.backend = targetBackend;
+    else delete updated.backend;
+  }
+  await verifyPostgresActivation?.(meta.userId, meta.name,
+    () => loadActivatedBackendContract(versionDir, pageDir, updated.backend));
   updated.currentVersion = localVersion;
   updated.currentAppVersion = target.appVersion;
   updated.previousVersion = recordPrevious && meta.currentVersion !== localVersion ? meta.currentVersion : undefined;
@@ -807,6 +842,24 @@ async function activateVersionLocked(
     appVersion: target.appVersion,
     digest: target.digest,
   };
+}
+
+function loadActivatedBackendContract(versionDir: string, pageDir: string, backend: PageMeta["backend"]): BackendContract | undefined {
+  const load = (directory: string) => {
+    const options = { allowDisabledHostedActions: true };
+    return backend ? loadBackendContract(directory, backend, options) : loadDefaultBackendContract(directory, options);
+  };
+  try {
+    return load(versionDir);
+  } catch (error) {
+    if (!(error instanceof Error) || !/backend root does not exist/i.test(error.message)) throw error;
+  }
+  try {
+    return load(pageDir);
+  } catch (error) {
+    if (!backend && error instanceof Error && /backend root does not exist/i.test(error.message)) return undefined;
+    throw error;
+  }
 }
 
 function materializeStagedVersion(

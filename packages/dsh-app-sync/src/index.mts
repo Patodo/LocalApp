@@ -32,11 +32,12 @@ export default class Contribution extends Service {
         authenticateUser: (scope: FastifyInstance) => Promise<void>;
         peers: PeerRouteStore;
         authenticateAdministrator: Parameters<typeof registerPeers>[2];
+        install?: NonNullable<ConstructorParameters<typeof AppSyncTarget>[2]>["install"];
     }) {
         this.assertActive();
         app.register(async (scope) => this.registerPeerProtocol(scope, host.protocol));
         app.register(async (scope) => this.registerSyncTarget(scope, host.target, host.authenticateTarget));
-        app.register(async (scope) => this.registerPeers(scope, host.peers, host.authenticateAdministrator, host.protocol.dataDir ? { dataDir: host.protocol.dataDir, desktopControlToken: host.protocol.desktopControlToken, userId: host.userId } : undefined));
+        app.register(async (scope) => this.registerPeers(scope, host.peers, host.authenticateAdministrator, host.protocol.dataDir ? { dataDir: host.protocol.dataDir, desktopControlToken: host.protocol.desktopControlToken, userId: host.userId, install: host.install } : undefined));
         app.register(async (scope) => {
             await host.authenticateUser(scope);
             await this.registerSyncSource(scope, host.source, host.userId);
@@ -49,6 +50,7 @@ export default class Contribution extends Service {
         peerStore?: PeerRouteStore & SyncPeers;
         jobStore?: SyncJobs;
         sourceOptions?: AppSyncSourceOptions;
+        install?: NonNullable<ConstructorParameters<typeof AppSyncTarget>[2]>["install"];
     }) {
         this.assertActive();
         const peerStore = host.peerStore ?? this.peers(host.secrets, host.persistence);
@@ -56,7 +58,7 @@ export default class Contribution extends Service {
         sessions.prune();
         const jobs = host.jobStore ?? this.syncJobs(host.persistence);
         await jobs.reconcileInterrupted();
-        const syncTarget = this.syncTarget(host.dataDir, sessions);
+        const syncTarget = this.syncTarget(host.dataDir, sessions, { install: host.install });
         await syncTarget.reconcileInterrupted();
         this.assertActive();
         const syncSource = this.syncSource(host.dataDir, jobs, peerStore, host.sourceOptions);
@@ -76,9 +78,9 @@ export default class Contribution extends Service {
         return source;
     }
     readonly registerSyncTarget = this.route(registerSyncTarget);
-    syncTarget(dataDir: string, sessions: SyncSessionStore) {
+    syncTarget(dataDir: string, sessions: SyncSessionStore, options?: ConstructorParameters<typeof AppSyncTarget>[2]) {
         this.assertActive();
-        const target = new AppSyncTarget(dataDir, sessions);
+        const target = new AppSyncTarget(dataDir, sessions, options);
         this.ctx.effect(() => () => target.shutdown());
         return target;
     }

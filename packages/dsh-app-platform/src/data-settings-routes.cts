@@ -33,7 +33,7 @@ import {
 import { closeConnectionsForPage, withDbQueue } from "./app-db.cjs";
 import { listAppObjects } from "./content-storage.cjs";
 
-import { resolveOwnedApplication, applicationSettingsPayload as settingsPayload, applicationSettingsError as error, type ApplicationSettingsHost } from "./settings-routes.cjs";
+import { resolveApplicationSettingsAccess, applicationSettingsPayload as settingsPayload, applicationSettingsError as error, type ApplicationSettingsHost } from "./settings-routes.cjs";
 function confirmationMatches(body: unknown, name: string): boolean {
   return typeof body === "object" && body !== null && (body as { confirmName?: unknown }).confirmName === name;
 }
@@ -96,7 +96,7 @@ export interface ApplicationDataSettingsHost extends ApplicationSettingsHost {
 }
 export async function registerApplicationDataSettings(app: FastifyInstance, host: ApplicationDataSettingsHost) {
   app.get<{ Params: { name: string } }>("/api/me/pages/:name/data", async (req, reply) => {
-    const owned = resolveOwnedApplication(host, req, reply);
+    const owned = resolveApplicationSettingsAccess(host, req, reply, true);
     if (!owned) return;
     const size = await host.postgresDatabaseSize?.(owned.meta.userId, owned.meta.name);
     const dbPath = path.join(owned.pageDir, "app.db");
@@ -117,7 +117,7 @@ export async function registerApplicationDataSettings(app: FastifyInstance, host
   });
 
   app.get<{ Params: { name: string } }>("/api/me/pages/:name/data/export", async (req, reply) => {
-    const owned = resolveOwnedApplication(host, req, reply);
+    const owned = resolveApplicationSettingsAccess(host, req, reply);
     if (!owned) return;
     const postgres = host.usesPostgres?.(owned.meta.userId, owned.meta.name);
     if (postgres && !host.postgresExport) {
@@ -138,7 +138,7 @@ export async function registerApplicationDataSettings(app: FastifyInstance, host
   });
 
   app.post<{ Params: { name: string }; Body: { name?: string } }>("/api/me/pages/:name/data/backups", async (req, reply) => {
-    const owned = resolveOwnedApplication(host, req, reply);
+    const owned = resolveApplicationSettingsAccess(host, req, reply, true);
     if (!owned) return;
     if (host.usesPostgres?.(owned.meta.userId, owned.meta.name)) {
       if (!host.postgresBackups) return error(reply, 503, "APP_DATA_POSTGRES_ARCHIVE_UNAVAILABLE", "PostgreSQL backups are not configured");
@@ -163,7 +163,7 @@ export async function registerApplicationDataSettings(app: FastifyInstance, host
   });
 
   app.get<{ Params: { name: string; backupId: string } }>("/api/me/pages/:name/data/backups/:backupId/download", async (req, reply) => {
-    const owned = resolveOwnedApplication(host, req, reply);
+    const owned = resolveApplicationSettingsAccess(host, req, reply);
     if (!owned) return;
     if (host.usesPostgres?.(owned.meta.userId, owned.meta.name)) {
       if (!host.postgresBackups) return error(reply, 503, "APP_DATA_POSTGRES_ARCHIVE_UNAVAILABLE", "PostgreSQL backups are not configured");
@@ -190,7 +190,7 @@ export async function registerApplicationDataSettings(app: FastifyInstance, host
   });
 
   app.post<{ Params: { name: string; backupId: string }; Body: unknown }>("/api/me/pages/:name/data/backups/:backupId/restore", async (req, reply) => {
-    const owned = resolveOwnedApplication(host, req, reply);
+    const owned = resolveApplicationSettingsAccess(host, req, reply);
     if (!owned) return;
     if (!confirmationMatches(req.body, owned.meta.name)) return error(reply, 400, "APP_CONFIRMATION_MISMATCH", "Application name confirmation does not match");
     if (host.usesPostgres?.(owned.meta.userId, owned.meta.name)) {
@@ -217,7 +217,7 @@ export async function registerApplicationDataSettings(app: FastifyInstance, host
   });
 
   app.delete<{ Params: { name: string; backupId: string } }>("/api/me/pages/:name/data/backups/:backupId", async (req, reply) => {
-    const owned = resolveOwnedApplication(host, req, reply);
+    const owned = resolveApplicationSettingsAccess(host, req, reply);
     if (!owned) return;
     if (host.usesPostgres?.(owned.meta.userId, owned.meta.name)) {
       if (!host.postgresBackups) return error(reply, 503, "APP_DATA_POSTGRES_ARCHIVE_UNAVAILABLE", "PostgreSQL backups are not configured");
@@ -237,7 +237,7 @@ export async function registerApplicationDataSettings(app: FastifyInstance, host
   });
 
   app.post<{ Params: { name: string } }>("/api/me/pages/:name/data/import", async (req, reply) => {
-    const owned = resolveOwnedApplication(host, req, reply);
+    const owned = resolveApplicationSettingsAccess(host, req, reply);
     if (!owned) return;
     const postgres = host.usesPostgres?.(owned.meta.userId,owned.meta.name);
     if (postgres && !host.postgresImport) {
@@ -285,7 +285,7 @@ export async function registerApplicationDataSettings(app: FastifyInstance, host
   });
 
   app.post<{ Params: { name: string }; Body: unknown }>("/api/me/pages/:name/data/factory-reset", async (req, reply) => {
-    const owned = resolveOwnedApplication(host, req, reply);
+    const owned = resolveApplicationSettingsAccess(host, req, reply);
     if (!owned) return;
     if (host.usesPostgres?.(owned.meta.userId, owned.meta.name)) {
       return error(reply, 409, "APP_DATA_POSTGRES_ARCHIVE_UNAVAILABLE", "This operation requires a PostgreSQL application data archive");

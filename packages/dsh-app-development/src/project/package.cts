@@ -58,7 +58,7 @@ export async function buildApplicationPackage(options: BuildApplicationPackageOp
     projectDir,
     outputPath: options.outputPath,
     defaultName: manifest.name,
-    protectedDirectories: [manifest.distDir, "migrations", backendRoot],
+    protectedDirectories: [manifest.distDir, "migrations", "migrations-postgresql", backendRoot],
     overwrite: options.overwrite === true,
   });
   throwIfPackageBuildAborted(options.signal);
@@ -469,6 +469,21 @@ export async function collectCanonicalFiles(
   files.push(...migrations
     .filter((file) => file.relativePath.endsWith(".sql"))
     .map((file) => ({ path: `migrations/${file.relativePath}`, content: file.content })));
+  const postgresMigrations = await collectProjectTree({
+    projectDir,
+    configuredPath: "migrations-postgresql",
+    label: "migrations-postgresql",
+    required: false,
+    hooks: fileHooks,
+  });
+  const originalMigrations = new Set(migrations.map(file => file.relativePath));
+  for (const file of postgresMigrations) {
+    if (!file.relativePath.endsWith(".sql")) continue;
+    if (file.relativePath.includes("/") || !originalMigrations.has(file.relativePath) || !file.content.toString("utf8").trim()) {
+      throw new Error(`Invalid PostgreSQL migration ${file.relativePath}: expected non-empty SQL with a matching file in migrations/`);
+    }
+    files.push({ path: `migrations-postgresql/${file.relativePath}`, content: file.content });
+  }
   const backend = await validateAndCollectBackend({
     projectDir,
     config: manifest.backend,

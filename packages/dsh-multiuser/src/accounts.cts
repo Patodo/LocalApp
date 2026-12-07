@@ -152,6 +152,7 @@ export class AccountStore {
     passwordHash: string,
     apiKey: string,
     provider = "local",
+    displayName: string | null = null,
   ): UserRecord {
     const d = this.persistence.database();
     const existing = d.prepare("SELECT id FROM users WHERE id = ?");
@@ -165,8 +166,8 @@ export class AccountStore {
     d.run("BEGIN");
     try {
       d.run(
-        "INSERT INTO users (id, name, password, provider, role, must_change_password, auth_generation, created_at) VALUES (?, ?, ?, ?, 'user', 1, ?, ?)",
-        [id, name, passwordHash, provider, randomBytes(16).toString("hex"), createdAt],
+        "INSERT INTO users (id, name, password, provider, role, must_change_password, auth_generation, created_at, display_name) VALUES (?, ?, ?, ?, 'user', 1, ?, ?, ?)",
+        [id, name, passwordHash, provider, randomBytes(16).toString("hex"), createdAt, displayName],
       );
       d.run("INSERT INTO api_keys (key, user_id, created_at) VALUES (?, ?, ?)", [
         apiKeyStorageValue(apiKey),
@@ -199,7 +200,7 @@ export class AccountStore {
       provider,
       role: "user",
       createdAt,
-      displayName: null,
+      displayName,
       avatarUrl: null,
       bio: null,
       mustChangePassword: true,
@@ -245,8 +246,8 @@ export class AccountStore {
   listUsers(page: number, limit: number, search = ""): { data: UserRecord[]; total: number } {
     const d = this.persistence.database();
     const term = search.trim();
-    const where = term ? " WHERE instr(lower(id), lower(?)) > 0 OR instr(lower(name), lower(?)) > 0" : "";
-    const params = term ? [term, term] : [];
+    const where = term ? " WHERE instr(lower(id), lower(?)) > 0 OR instr(lower(name), lower(?)) > 0 OR instr(lower(display_name), lower(?)) > 0" : "";
+    const params = term ? [term, term, term] : [];
     const countStmt = d.prepare("SELECT COUNT(*) as total FROM users" + where);
     countStmt.bind(params);
     countStmt.step();

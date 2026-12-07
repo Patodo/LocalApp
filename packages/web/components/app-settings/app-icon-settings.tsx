@@ -9,8 +9,8 @@ import { appIconPath, useAppIconRevision, announceAppIconChange } from "@/compon
 type Source = "platform" | "application";
 type State = { preferred: Source; hasPlatform: boolean; hasApplication: boolean };
 
-export function AppIconSettings({ owner, name }: { owner: string; name: string }) {
-  const api = `/api/me/pages/${encodeURIComponent(name)}/icon`;
+export function AppIconSettings({ owner, name, shared }: { owner: string; name: string; shared?: boolean }) {
+  const api = `/api/me/pages/${encodeURIComponent(name)}/icon${shared ? `?owner=${encodeURIComponent(owner)}` : ""}`;
   const [state, setState] = useState<State>();
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
