@@ -20,6 +20,7 @@ describe("unified Server DeepSeek Harness HTTP", () => {
   let baseUrl: string;
   let outsiderKey: string;
   let developerSessionId:string;
+  let developerUploadPath: string;
   const modelRequests: any[] = [];
   let cancelledModelStreams = 0;
   const applicationConversationUrl = (appId: string) => `/api/agent/conversation?${new URLSearchParams({ appId })}`;
@@ -43,6 +44,17 @@ describe("unified Server DeepSeek Harness HTTP", () => {
         return;
       }
       const hasResult = request.messages.some((message: any) => message.role === "tool");
+      if (request.messages.some((message: any) => message.role === "user" && JSON.stringify(message.content).includes("native developer inspect uploaded file"))) {
+        const finished = request.messages.some((message: any) => message.role === "tool");
+        const delta = finished ? { content: "Native development upload inspected" } : {
+          tool_calls: [{ index: 0, id: "native-developer-upload", function: {
+            name: "bash", arguments: JSON.stringify({ description: "Read uploaded bytes", command: `od -An -tx1 "${developerUploadPath}"; if ( : >> "${developerUploadPath}" ) 2>/dev/null; then echo upload-writable; else echo upload-read-only; fi` }),
+          } }],
+        };
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        res.end(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: finished ? "stop" : "tool_calls" }] })}\n\ndata: [DONE]\n\n`);
+        return;
+      }
       if (request.messages.some((message: any) => message.content === "standalone native read")) {
         const delta = hasResult ? { content: "Standalone browser completed" } : { tool_calls: [{ index: 0, id: "standalone-browser-read", function: { name: "read", arguments: JSON.stringify({ file_path: "private.txt" }) } }] };
         res.writeHead(200, { "Content-Type": "text/event-stream" });
@@ -821,6 +833,24 @@ describe("unified Server DeepSeek Harness HTTP", () => {
       const foreignReceipt=await fetch(baseUrl+prefix+"prompt",{method:"POST",headers:{"X-API-Key":adminKey,"Content-Type":"application/json"},body:JSON.stringify({type:"client-request",rpcId:"foreign-receipt",method:"session/prompt",payload:{args:{request:{sessionId:otherSession,requestId:"foreign-file",mode:"queue",content:[{type:"file",receiptId:receipt.value.receiptId}]}}}})});
       expect(await foreignReceipt.text()).toContain("FILE_NOT_STAGED");
       expect((await upload(outsiderKey)).status).toBe(prefix.includes("development")?404:400);
+      if (prefix.includes("development")) {
+        const digest = createHash("sha256").update(bytes).digest("hex");
+        const owner = findUserByName("harness-http-admin")!;
+        developerUploadPath = path.join(dataDir, "development", "projects", project.id, "agent", owner.id,
+          "attachments", "v1", "files", digest.slice(0, 2), digest, "sample.pdf");
+        const prompt = await fetch(baseUrl + prefix + "prompt", {
+          method: "POST", headers: { "X-API-Key": adminKey, "Content-Type": "application/json" },
+          body: JSON.stringify({ type: "client-request", rpcId: "inspect-developer-upload", method: "session/prompt",
+            payload: { args: { request: { sessionId, requestId: "inspect-developer-upload", mode: "queue", content: [
+              { type: "text", text: "native developer inspect uploaded file" },
+              { type: "file", receiptId: receipt.value.receiptId },
+            ] } } } }),
+        });
+        expect((await prompt.json()).result.value).toEqual({ accepted: true });
+        await expect.poll(() => modelRequests.flatMap(request => request.messages).filter((message: any) =>
+          message.role === "tool").map((message: any) => JSON.stringify(message.content)).join("\n"), { timeout: 10000 })
+          .toMatch(/25\s+50\s+44\s+46\s+00\s+ff\s+80\s+0a[^]*upload-read-only/);
+      }
       expect((await upload(adminKey,sessionId,"text/plain")).status).toBe(415);
       const missing=await upload(adminKey,"unknown-upload-session");expect((await missing.json()).ok).toBe(false);
     }

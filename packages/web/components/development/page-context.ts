@@ -3,9 +3,9 @@ export function registerPageContextClient(projectId:string,clientId:string):()=>
   pageClients.set(projectId,clientId);
   return ()=>{if(pageClients.get(projectId)===clientId)pageClients.delete(projectId);};
 }
-export async function activatePageContext(projectId:string):Promise<void> {
+export async function activatePageContext(projectId:string, signal?:AbortSignal):Promise<void> {
   const clientId=pageClients.get(projectId);if(!clientId)throw new Error("页面连接尚未就绪，请稍后重试");
-  const response=await fetch(`/api/development/projects/${encodeURIComponent(projectId)}/page-context/active`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({clientId})});
+  const response=await fetch(`/api/development/projects/${encodeURIComponent(projectId)}/page-context/active`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({clientId}), signal});
   if(!response.ok)throw new Error("无法绑定当前应用页面，请刷新后重试");
 }
 export interface PageMark {kind?:"element"|"region"; image?:string; tag:string; text:string; selector:string; bounds:{x:number;y:number;width:number;height:number}}

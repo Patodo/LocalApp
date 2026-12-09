@@ -1,5 +1,5 @@
 import React from "react";
-import {render,screen,fireEvent} from "@testing-library/react";
+import {render,screen,fireEvent,waitFor} from "@testing-library/react";
 import {expect,it,vi} from "vitest";
 import {NativeConversationFrame} from "./native-conversation-frame";
 const binding=vi.hoisted(()=>({attach:vi.fn(),dispose:vi.fn()}));
@@ -8,6 +8,21 @@ it("keeps developer sources outside the user tool bridge",()=>{
  binding.attach.mockClear();
  const view=render(<NativeConversationFrame identity="developer" projectId="project-one" providerId="model-one"/>);
  expect(screen.getByTitle("原生应用开发对话")).toHaveAttribute("src","/api/development/projects/project-one/native/model-one/?localappCompact=1");expect(binding.attach).not.toHaveBeenCalled();view.unmount();
+});
+it("activates the developer page context before polling preview requests", async () => {
+ const request = vi.fn(async (_url: string, _options?: RequestInit) => new Response(JSON.stringify({ success: true, data: [] })));
+ vi.stubGlobal("fetch", request);
+ const view = render(<NativeConversationFrame identity="developer" projectId="preview-project" providerId="model-one"/>);
+ try {
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+  const [[activate, options], [poll]] = request.mock.calls;
+  expect(activate).toBe("/api/development/projects/preview-project/page-context/active");
+  expect(options?.method).toBe("POST");
+  expect(poll).toBe(`/api/development/projects/preview-project/page-context/requests?clientId=${JSON.parse(String(options?.body)).clientId}`);
+ } finally {
+  view.unmount();
+  vi.unstubAllGlobals();
+ }
 });
 it("restores history after native readiness and synchronizes trusted selection changes",()=>{
  const onSelection=vi.fn();

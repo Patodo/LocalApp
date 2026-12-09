@@ -344,6 +344,10 @@ export async function registerDevelopmentRoutes(
     const instance = await runtimeRegistry.acquire({ userId: user, applicationId: "development:" + id, role: "developer", providerId: provider.id }, hash, async () => {
     const nativeRuns = new Map<string, () => void>();
     const nativeSourceDigests = new Map<string,string>();
+    const agentRoot = path.join(projects.directory, id, "agent", user);
+    // DSH stores immutable original uploads separately from sessions and settings.
+    const nativeUploads = path.join(agentRoot, "attachments", "v1", "files");
+    if (!planning) fs.mkdirSync(nativeUploads, { recursive: true, mode: 0o700 });
     const instance = options.createHarness({
       llmApiKey: provider.apiKey,
       llmBaseUrl: provider.baseUrl,
@@ -387,7 +391,8 @@ export async function registerDevelopmentRoutes(
           app.log.error({ err: error, projectId: id, sessionId }, "原生开发预览调度失败");
         }
       },
-      applicationPrompt: planning ? CREATION_PROMPT : DEVELOPMENT_PROMPT,
+      applicationPrompt: planning ? CREATION_PROMPT : DEVELOPMENT_PROMPT +
+        "\n对话中上传的文件由平台提供只读路径。用隔离终端读取或检查这些文件，继续将修改写入当前源码工作区。",
       applicationTools: planning ? [{
         name: "propose_application",
         description: "提出应用名称和需求摘要，等待用户确认后由平台创建应用",
@@ -407,7 +412,8 @@ export async function registerDevelopmentRoutes(
         name:"get_preview_check_results",description:"读取当前应用最近验收结果。queued/running 表示尚未完成，不能当成通过。",
         parameters:{type:"object",properties:{}},execute:async()=>{await checkAccess(id,user);return (await verification.list(id,user)).slice(0,3).map(({result,...record}:any)=>({...record,error:result?.error??null,results:result?.results??[],imageError:result?.imageError??null,screenshotUrl:record.screenshot?`${base}/${id}/verification/${record.id}/screenshot`:null}));},
       }],
-      root: path.join(projects.directory, id, "agent", user),
+      root: agentRoot,
+      readDirectories: planning ? [] : [nativeUploads],
       workspaceRoot: await projects.workspaceAsync(id, user),
       dataRoot: options.dataDir,
       networkBlocked: true,

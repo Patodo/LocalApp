@@ -1,5 +1,5 @@
 "use client";
-import {currentApplicationContext,registerPageContextClient,runIsolatedPreviewCheck} from "./page-context";
+import {activatePageContext,currentApplicationContext,registerPageContextClient,runIsolatedPreviewCheck} from "./page-context";
 import { useCallback, useEffect } from "react";
 import type { HarnessAgent } from "@localapp/sdk-agent/harness-client";
 import { attachNativeFrame } from "@localapp/sdk-agent/native-frame-bridge";
@@ -13,11 +13,17 @@ export function NativeConversationFrame(props: NavigationProps & (
     if(!projectId)return;
     const controller=new AbortController(),clientId=crypto.randomUUID();
     const unregister=registerPageContextClient(projectId,clientId);
-    let busy=false;
+    let busy=false, active=false;
+    const resetActivation=()=>{ active=false; };
     const poll=async()=>{
       if(busy||controller.signal.aborted||document.visibilityState!=="visible")return;
       busy=true;
       try{
+        if(!active){
+          await activatePageContext(projectId,controller.signal);
+          if(controller.signal.aborted || document.visibilityState!=="visible")return;
+          active=true;
+        }
         const base=`/api/development/projects/${encodeURIComponent(projectId)}/page-context`;
         const response=await fetch(`${base}/requests?clientId=${clientId}`,{signal:controller.signal});
         if(!response.ok)return;
@@ -29,8 +35,10 @@ export function NativeConversationFrame(props: NavigationProps & (
         }
       }catch{}finally{busy=false;}
     };
+    const onVisibility=()=>{ resetActivation(); void poll(); };
+    document.addEventListener("visibilitychange",onVisibility);
     void poll();const timer=setInterval(()=>void poll(),1000);
-    return()=>{controller.abort();clearInterval(timer);unregister();};
+    return()=>{controller.abort();clearInterval(timer);document.removeEventListener("visibilitychange",onVisibility);unregister();};
   },[projectId]);
   const agent = props.identity === "user" ? props.agent : undefined;
   const bind = useCallback((frame: HTMLIFrameElement) => attachNativeFrame(frame, agent!), [agent]);
