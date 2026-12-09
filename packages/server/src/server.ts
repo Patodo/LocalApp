@@ -450,7 +450,7 @@ async function registerServerPluginsAndRoutes(
     profile: createProfileHost(app, postgresAuth),
   });
   if (platform) pluginContext.localappApps.registerApplicationDataRoutes(app,{
-    ownPages:createOwnApplicationPagesHost(app),settings:createApplicationSettingsHost(app),
+    ownPages:createOwnApplicationPagesHost(app, postgresAnalytics, postgresAuth),settings:createApplicationSettingsHost(app),
     dataSettings:createApplicationDataSettingsHost(app, postgresApps, options.env.LOCALAPP_POSTGRES_DUMP_COMMAND, options.env.LOCALAPP_POSTGRES_RESTORE_COMMAND, archiveSignature),data:createPlatformDataHost(postgresAuth && postgresGroups ? { auth: postgresAuth, groups: postgresGroups } : undefined),
   });
   const { registerModelSettings } = await import("./lib/model-settings.mjs");

@@ -10,7 +10,30 @@ import { getAppLifecycleStatus } from "./app-lifecycle.cjs";
 export interface OwnApplicationPagesHost {
   dataDir: string;
   visitorId(request: FastifyRequest): string | null | undefined;
+  marketAuthors?(): Promise<ReadonlyMap<string, string>>;
+  marketVisits?(paths: string[], days: number): Promise<ReadonlyMap<string, number>>;
   deleteAppObjects(owner: string, name: string): Promise<void>;
+}
+
+const marketFolders = [
+  { id: "engineering", name: "研发协作", keywords: /研发|开发|测试|代码|缺陷|项目|bug|testing|pr-help/i },
+  { id: "office", name: "团队办公", keywords: /团队|办公|报销|待办|通知|todo|office|usage/i },
+  { id: "knowledge", name: "知识文档", keywords: /知识|文档|文件|wiki|docs|documents/i },
+];
+
+function readMarketConfig(): { folders?: { id: string; name: string; apps: string[] }[] } {
+  const source = process.env.LOCALAPP_MARKET_LAYOUT;
+  if (!source) return {};
+  try {
+    const value = JSON.parse(source);
+    return {
+      folders: Array.isArray(value?.folders) ? value.folders.filter((folder: any) =>
+        typeof folder?.id === "string" && /^[a-z][a-z0-9-]*$/.test(folder.id) &&
+        typeof folder.name === "string" && folder.name.trim() && Array.isArray(folder.apps)) : undefined,
+    };
+  } catch {
+    return {};
+  }
 }
 
 export async function registerOwnApplicationPages(app: FastifyInstance, host: OwnApplicationPagesHost) {
@@ -20,13 +43,13 @@ export async function registerOwnApplicationPages(app: FastifyInstance, host: Ow
     reply.status(401).send({ success: false, error: "Authentication required" });
     return false;
   }
-  app.get<{Querystring:{q?:string;page?:string;limit?:string}}>("/api/market/apps", async (req, reply) => {
+  app.get<{Querystring:{q?:string;page?:string;limit?:string;folder?:string;discover?:string}}>("/api/market/apps", async (req, reply) => {
     reply.header("Cache-Control", "private, no-store");
     const query = (req.query.q ?? "").trim().toLocaleLowerCase();
     const page = Math.max(1, Math.min(Number.parseInt(req.query.page ?? "1", 10) || 1, 100000));
     const limit = Math.max(1, Math.min(Number.parseInt(req.query.limit ?? "24", 10) || 24, 60));
     const visitor = host.visitorId(req);
-    const apps = [];
+    const accessibleApps: { userId: string; name: string; description: string; currentVersion: number; updatedAt: string }[] = [];
     if (fs.existsSync(host.dataDir)) for (const owner of fs.readdirSync(host.dataDir, {withFileTypes:true})) {
       if (!owner.isDirectory() || owner.name.startsWith(".")) continue;
       for (const entry of fs.readdirSync(path.join(host.dataDir, owner.name), {withFileTypes:true})) {
@@ -35,12 +58,39 @@ export async function registerOwnApplicationPages(app: FastifyInstance, host: Ow
         try { meta = readPageMeta(host.dataDir, owner.name, entry.name); } catch { continue; }
         if (!meta || meta.userId !== owner.name || meta.name !== entry.name || meta.currentVersion < 1 || meta.status === "needs-migration-repair" || getAppLifecycleStatus(meta) !== "online" || !await checkPageAccessAsync(meta.pageAccess, visitor, meta.userId)) continue;
         const item = {userId:meta.userId, name:meta.name, description:typeof meta.description === "string" ? meta.description : "", currentVersion:meta.currentVersion, updatedAt:meta.updatedAt ?? ""};
-        if (query && ![item.name,item.description,item.userId].some(value=>value.toLocaleLowerCase().includes(query))) continue;
-        apps.push(item);
+        accessibleApps.push(item);
       }
     }
+    const authors = accessibleApps.length ? await host.marketAuthors?.() : undefined;
+    const apps = accessibleApps.map(item => ({ ...item, authorName: authors?.get(item.userId) || item.userId }))
+      .filter(item => !query || [item.name, item.description, item.userId, item.authorName]
+        .some(value => value.toLocaleLowerCase().includes(query)));
     apps.sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt)||a.userId.localeCompare(b.userId)||a.name.localeCompare(b.name));
-    return {success:true,data:{apps:apps.slice((page-1)*limit,page*limit),total:apps.length,page,limit}};
+    if (!req.query.folder && req.query.discover !== "1") {
+      return { success: true, data: { apps: apps.slice((page - 1) * limit, page * limit), total: apps.length, page, limit } };
+    }
+    const config = readMarketConfig();
+    const appKey = (item: (typeof apps)[number]) => `${item.userId}/${item.name}`;
+    const folders = config.folders
+      ? config.folders.map(folder => ({ id: folder.id, name: folder.name, matches: apps.filter(item => folder.apps.includes(appKey(item))) }))
+      : marketFolders.map(folder => ({
+        id: folder.id, name: folder.name, matches: apps.filter(item => folder.keywords.test(item.name + " " + item.description)),
+      }));
+    const selection = req.query.folder ? folders.find(folder => folder.id === req.query.folder)?.matches ?? [] : apps;
+    const discover = req.query.discover === "1";
+    const visits = discover && apps.length
+      ? await host.marketVisits?.(apps.map(item => "/" + appKey(item)), 30)
+      : undefined;
+    const featured = visits ? apps.flatMap(item => {
+      const count = visits.get("/" + appKey(item)) ?? 0;
+      return count > 0 ? [{ ...item, visits: count }] : [];
+    }).sort((a, b) => b.visits - a.visits).slice(0, 6) : [];
+    return { success: true, data: {
+      apps: selection.slice((page - 1) * limit, page * limit), total: selection.length, page, limit,
+      ...(req.query.discover === "1" && { featured, folders: folders.filter(folder => folder.matches.length).map(folder => ({
+        id: folder.id, name: folder.name, total: folder.matches.length, preview: folder.matches.slice(0, 4),
+      })) }),
+    } };
   });
   // ── Session-auth page routes (/api/me/pages) ──
 

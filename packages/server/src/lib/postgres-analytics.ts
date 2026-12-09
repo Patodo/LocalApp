@@ -83,6 +83,15 @@ export class PostgresAnalyticsStore implements AnalyticsReader {
     }));
   }
 
+  async marketVisits(paths: string[], days: number): Promise<ReadonlyMap<string, number>> {
+    const { rows } = await this.pool.query<{ page_path: string; visits: string }>(`
+      SELECT page_path, COUNT(*) AS visits FROM page_views
+      WHERE created_at >= ${threshold} AND page_path = ANY($2::text[])
+      GROUP BY page_path
+    `, [days, paths]);
+    return new Map(rows.map(row => [row.page_path, Number(row.visits)]));
+  }
+
   async listRecentVisits(userId: string, limit: number) {
     const { rows } = await this.pool.query<{ page_path: string; last_visited_at: string }>(`
       SELECT page_path, max(created_at) AS last_visited_at

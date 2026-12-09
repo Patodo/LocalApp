@@ -207,14 +207,16 @@ function readCamera(key: string): Camera | undefined {
 
 export type CanvasApp = { owner: string; name: string; remote?: boolean; title?: string };
 
-export function HomeCanvas({ user, switcher = false, switcherOpen = true, currentApp }: {
+export function HomeCanvas({ user, switcher = false, switcherOpen = true, currentApp, addCurrentAppOnOpen = false }: {
   user: { id: string; name: string; displayName?: string | null };
   switcher?: boolean;
   switcherOpen?: boolean;
   currentApp?: CanvasApp;
+  addCurrentAppOnOpen?: boolean;
 }) {
   const router = useRouter();
   const area = useRef<HTMLDivElement>(null);
+  const autoPlaced = useRef(false);
   const gesture = useRef<Gesture | null>(null);
   const paletteItem = useRef<TileTemplate | null>(null);
   const saveQueue = useRef(Promise.resolve());
@@ -535,6 +537,12 @@ export function HomeCanvas({ user, switcher = false, switcherOpen = true, curren
     }
     setEditing(true);
   }
+
+  useEffect(() => {
+    if (!addCurrentAppOnOpen || !switcherOpen || !ready || autoPlaced.current) return;
+    autoPlaced.current = true;
+    placeCurrentApp();
+  });
 
   useEffect(() => {
     if (!switcher || switcherOpen) return;

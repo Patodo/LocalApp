@@ -107,6 +107,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const { openLogin } = useAuthModals();
   const isPublicHome = pathname === "/";
+  const isPublicPage = isPublicHome || pathname === "/market";
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [user, setUser] = useState<UserData | null>(null);
@@ -134,17 +135,17 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       .then((body) => {
         if (body.success && body.data) {
           setUser(body.data);
-        } else if (!isPublicHome) {
+        } else if (!isPublicPage) {
           openLogin();
         }
       })
       .catch(() => {
-        if (!isPublicHome) {
+        if (!isPublicPage) {
           openLogin();
         }
       })
       .finally(() => setCheckingSession(false));
-  }, [isPublicHome, openLogin]);
+  }, [isPublicPage, openLogin]);
 
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => { if (e.key === "Escape") setMobileOpen(false); };
@@ -163,14 +164,18 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const handleLogout = useCallback(async () => {
     await fetch("/api/auth/logout", { method: "POST", credentials: "include" });
     setUser(null);
-    openLogin();
-  }, [openLogin]);
+    if (pathname !== "/market") openLogin();
+  }, [openLogin, pathname]);
 
   const isAdmin = user?.role === "admin";
   const closeMobile = () => setMobileOpen(false);
 
   if (checkingSession) return null;
-  if (!user) return isPublicHome ? <>{children}</> : null;
+  if (!user) {
+    if (isPublicHome) return <>{children}</>;
+    if (pathname === "/market") return <div className="mx-auto max-w-[1600px] p-4 md:p-6">{children}</div>;
+    return null;
+  }
 
   if (!plugins) return null;
   const routeAvailable = availableNavigation(pathname, plugins);
@@ -255,7 +260,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             </div>
           )}
           {!collapsed && (
-            <Button variant="ghost" size="icon" className="h-8 w-8 flex-shrink-0" onClick={handleLogout}>
+            <Button variant="ghost" size="icon" className="h-8 w-8 flex-shrink-0" aria-label="退出登录" onClick={handleLogout}>
               <LogOut className="h-4 w-4" />
             </Button>
           )}
